@@ -1,0 +1,49 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun MustParse(t: *testing.Test, s: String) -> Version {
+	match Parse(s) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Assert(false, e)
+			Version{ major: 0; minor: 0; patch: 0; pre: ""; build: "" }
+		}
+	}
+}
+
+@Test
+fun TestSemverParseAndCompare(t: *testing.Test) {
+	let v1 = MustParse(t, "v1.2.3-alpha.1+build.42")
+	t.Equal(v1.major, 1)
+	t.Equal(v1.minor, 2)
+	t.Equal(v1.patch, 3)
+	t.Equal(v1.pre, "alpha.1")
+	t.Equal(v1.build, "build.42")
+	t.Equal(v1.ToString(), "1.2.3-alpha.1+build.42")
+
+	let pre1 = MustParse(t, "1.0.0-alpha.1")
+	let pre2 = MustParse(t, "1.0.0-alpha.2")
+	let rel = MustParse(t, "1.0.0")
+	t.Equal(Compare(pre1, pre2), -1)
+	t.Equal(Compare(pre2, rel), -1)
+	t.Equal(Compare(rel, MustParse(t, "1.0.0+meta")), 0)
+
+	let bad = match Parse("01.2.3") { .Err(_) => true; .Ok(_) => false }
+	t.Assert(bad, "leading zero must fail")
+}
+
+@Test
+fun TestSemverConstraints(t: *testing.Test) {
+	let v = MustParse(t, "1.4.2")
+	t.Assert(Satisfies(v, "^1.2.0"), "^1.2.0 should match 1.4.2")
+	t.Assert(!Satisfies(v, "^2.0.0"), "^2.0.0 should reject 1.4.2")
+	t.Assert(Satisfies(v, "~1.4.0"), "~1.4.0 should match 1.4.2")
+	t.Assert(!Satisfies(v, "~1.3.0"), "~1.3.0 should reject 1.4.2")
+	t.Assert(Satisfies(v, ">=1.0.0, <2.0.0"), "compound range should match")
+	t.Assert(!Satisfies(v, ">=1.5.0, <2.0.0"), "compound range should reject")
+
+	let z = MustParse(t, "0.6.1")
+	t.Assert(Satisfies(z, "^0.6.0"), "^0.6.0 should match 0.6.1")
+	t.Assert(!Satisfies(z, "^0.5.0"), "^0.5.0 should reject 0.6.1")
+}

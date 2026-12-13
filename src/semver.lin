@@ -1,0 +1,205 @@
+//! Pure-Lin SemVer 2.0.0 parser, comparator, and version constraint matcher.
+
+import std.strings
+
+/// A parsed SemVer 2.0.0 version (`major.minor.patch[-pre][+build]`).
+pub struct Version {
+	pub major: I64
+	pub minor: I64
+	pub patch: I64
+	pub pre: String
+	pub build: String
+}
+
+fun TrimWs(s: String) -> String {
+	var a = 0
+	var b = s.Len()
+	for a < b && (s.ByteAt(a) == b' ' || s.ByteAt(a) == b'\t' || s.ByteAt(a) == b'\r' || s.ByteAt(a) == b'\n') {
+		a += 1
+	}
+	for b > a && (s.ByteAt(b - 1) == b' ' || s.ByteAt(b - 1) == b'\t' || s.ByteAt(b - 1) == b'\r' || s.ByteAt(b - 1) == b'\n') {
+		b -= 1
+	}
+	s.Slice(a, b)
+}
+
+fun ParseNonNegInt(s: String) -> I64 ! String {
+	if s.Len() == 0 { return .Err("semver: empty numeric component") }
+	if s.Len() > 1 && s.ByteAt(0) == b'0' {
+		return .Err("semver: leading zero in numeric component")
+	}
+	var acc: I64 = 0
+	var i = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		if b < b'0' || b > b'9' {
+			return .Err("semver: non-digit in numeric component")
+		}
+		acc = acc * 10 + ((b - b'0') as I64)
+		i += 1
+	}
+	.Ok(acc)
+}
+
+fun IndexOfByte(s: String, target: U8) -> I64 {
+	var i = 0
+	for i < s.Len() {
+		if s.ByteAt(i) == target { return i }
+		i += 1
+	}
+	-1
+}
+
+/// Parses a SemVer 2.0.0 string (accepts optional leading `v`).
+pub fun Parse(raw: String) -> Version ! String {
+	var s = TrimWs(raw)
+	if s.StartsWith("v") || s.StartsWith("V") {
+		s = s.Slice(1, s.Len())
+	}
+	var build = ""
+	let plusIdx = IndexOfByte(s, b'+')
+	if plusIdx >= 0 {
+		build = s.Slice(plusIdx + 1, s.Len())
+		s = s.Slice(0, plusIdx)
+		if build.Len() == 0 { return .Err("semver: empty build metadata") }
+	}
+	var pre = ""
+	let dashIdx = IndexOfByte(s, b'-')
+	if dashIdx >= 0 {
+		pre = s.Slice(dashIdx + 1, s.Len())
+		s = s.Slice(0, dashIdx)
+		if pre.Len() == 0 { return .Err("semver: empty pre-release") }
+	}
+	let d1 = IndexOfByte(s, b'.')
+	if d1 <= 0 { return .Err("semver: missing minor version") }
+	let rest = s.Slice(d1 + 1, s.Len())
+	let d2 = IndexOfByte(rest, b'.')
+	if d2 <= 0 { return .Err("semver: missing patch version") }
+	let maj = try ParseNonNegInt(s.Slice(0, d1))
+	let min = try ParseNonNegInt(rest.Slice(0, d2))
+	let pat = try ParseNonNegInt(rest.Slice(d2 + 1, rest.Len()))
+	.Ok(Version{ major: maj; minor: min; patch: pat; pre: pre; build: build })
+}
+
+fun IsAllDigits(s: String) -> Bool {
+	if s.Len() == 0 { return false }
+	var i = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		if b < b'0' || b > b'9' { return false }
+		i += 1
+	}
+	true
+}
+
+fun ComparePre(a: String, b: String) -> I64 {
+	if a == b { return 0 }
+	if a == "" { return 1 }
+	if b == "" { return -1 }
+	let pa = a.Split(".")
+	let pb = b.Split(".")
+	let n = if pa.Len() < pb.Len() { pa.Len() } else { pb.Len() }
+	var i = 0
+	for i < n {
+		let xa = pa[i]
+		let xb = pb[i]
+		if xa != xb {
+			let na = IsAllDigits(xa)
+			let nb = IsAllDigits(xb)
+			if na && nb {
+				let va = match ParseNonNegInt(xa) { .Ok(v) => v; .Err(_) => 0 }
+				let vb = match ParseNonNegInt(xb) { .Ok(v) => v; .Err(_) => 0 }
+				return if va < vb { -1 } else if va > vb { 1 } else { 0 }
+			}
+			if na && !nb { return -1 }
+			if !na && nb { return 1 }
+			return if xa < xb { -1 } else { 1 }
+		}
+		i += 1
+	}
+	if pa.Len() < pb.Len() { -1 } else if pa.Len() > pb.Len() { 1 } else { 0 }
+}
+
+/// Compares two versions according to SemVer 2.0.0 precedence (`-1`, `0`, or `1`). Build metadata is ignored.
+pub fun Compare(a: Version, b: Version) -> I64 {
+	if a.major != b.major { return if a.major < b.major { -1 } else { 1 } }
+	if a.minor != b.minor { return if a.minor < b.minor { -1 } else { 1 } }
+	if a.patch != b.patch { return if a.patch < b.patch { -1 } else { 1 } }
+	ComparePre(a.pre, b.pre)
+}
+
+fun SatisfiesSingle(v: Version, raw: String) -> Bool {
+	let c = TrimWs(raw)
+	if c == "" || c == "*" || c == "latest" { return true }
+	if c.StartsWith(">=") {
+		return match Parse(c.Slice(2, c.Len())) { .Ok(t) => Compare(v, t) >= 0; .Err(_) => false }
+	}
+	if c.StartsWith("<=") {
+		return match Parse(c.Slice(2, c.Len())) { .Ok(t) => Compare(v, t) <= 0; .Err(_) => false }
+	}
+	if c.StartsWith(">") {
+		return match Parse(c.Slice(1, c.Len())) { .Ok(t) => Compare(v, t) > 0; .Err(_) => false }
+	}
+	if c.StartsWith("<") {
+		return match Parse(c.Slice(1, c.Len())) { .Ok(t) => Compare(v, t) < 0; .Err(_) => false }
+	}
+	if c.StartsWith("=") {
+		return match Parse(c.Slice(1, c.Len())) { .Ok(t) => Compare(v, t) == 0; .Err(_) => false }
+	}
+	if c.StartsWith("^") {
+		return match Parse(c.Slice(1, c.Len())) {
+			.Ok(t) => {
+				if Compare(v, t) < 0 { return false }
+				if t.major > 0 { return v.major == t.major }
+				if t.minor > 0 { return v.major == 0 && v.minor == t.minor }
+				v.major == 0 && v.minor == 0 && v.patch == t.patch
+			}
+			.Err(_) => false
+		}
+	}
+	if c.StartsWith("~") {
+		return match Parse(c.Slice(1, c.Len())) {
+			.Ok(t) => Compare(v, t) >= 0 && v.major == t.major && v.minor == t.minor
+			.Err(_) => false
+		}
+	}
+	match Parse(c) {
+		.Ok(t) => Compare(v, t) == 0
+		.Err(_) => false
+	}
+}
+
+/// Checks whether `v` satisfies a constraint string (supports `^`, `~`, `>=`, `<=`, `>`, `<`, `=`, `*`, and comma-separated AND clauses).
+pub fun Satisfies(v: Version, constraint: String) -> Bool {
+	let parts = constraint.Split(",")
+	for p in parts {
+		if !SatisfiesSingle(v, p) { return false }
+	}
+	true
+}
+
+def Version {
+	/// Formats this version back to canonical SemVer string form.
+	pub fun ToString(self) -> String {
+		let sb = StringBuilder.New()
+		sb.AppendI64(self.major)
+		sb.Append(".")
+		sb.AppendI64(self.minor)
+		sb.Append(".")
+		sb.AppendI64(self.patch)
+		if self.pre != "" {
+			sb.Append("-")
+			sb.Append(self.pre)
+		}
+		if self.build != "" {
+			sb.Append("+")
+			sb.Append(self.build)
+		}
+		sb.Build()
+	}
+
+	/// Returns `true` if two versions have equal SemVer precedence.
+	pub fun Equals(self, other: Version) -> Bool {
+		Compare(self, other) == 0
+	}
+}
