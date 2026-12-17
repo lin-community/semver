@@ -2,7 +2,7 @@
 
 import std.testing
 
-fun MustParse(t: *testing.Test, s: String) -> Version {
+fun MustParse(t: ^testing.Test, s: String) -> Version {
 	match Parse(s) {
 		.Ok(v) => v
 		.Err(e) => {
@@ -13,7 +13,7 @@ fun MustParse(t: *testing.Test, s: String) -> Version {
 }
 
 @Test
-fun TestSemverParseAndCompare(t: *testing.Test) {
+fun TestSemverParseAndCompare(t: ^testing.Test) {
 	let v1 = MustParse(t, "v1.2.3-alpha.1+build.42")
 	t.Equal(v1.major, 1)
 	t.Equal(v1.minor, 2)
@@ -34,7 +34,7 @@ fun TestSemverParseAndCompare(t: *testing.Test) {
 }
 
 @Test
-fun TestSemverConstraints(t: *testing.Test) {
+fun TestSemverConstraints(t: ^testing.Test) {
 	let v = MustParse(t, "1.4.2")
 	t.Assert(Satisfies(v, "^1.2.0"), "^1.2.0 should match 1.4.2")
 	t.Assert(!Satisfies(v, "^2.0.0"), "^2.0.0 should reject 1.4.2")
