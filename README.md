@@ -6,7 +6,7 @@ Pure-Lin SemVer 2.0.0 parser, comparator, and version constraint matcher.
 
 ```toml
 [dependencies]
-"mogud/semver" = "0.1.0"
+"lin-community/semver" = "0.1.0"
 ```
 
 ## Usage
