@@ -7,7 +7,13 @@ fun MustParse(t: ^testing.Test, s: String) -> Version {
 		.Ok(v) => v
 		.Err(e) => {
 			t.Assert(false, e)
-			Version{ major: 0; minor: 0; patch: 0; pre: ""; build: "" }
+			Version{
+				major: 0
+				minor: 0
+				patch: 0
+				pre: ""
+				build: ""
+			}
 		}
 	}
 }
@@ -29,7 +35,10 @@ fun TestSemverParseAndCompare(t: ^testing.Test) {
 	t.Equal(Compare(pre2, rel), -1)
 	t.Equal(Compare(rel, MustParse(t, "1.0.0+meta")), 0)
 
-	let bad = match Parse("01.2.3") { .Err(_) => true; .Ok(_) => false }
+	let bad = match Parse("01.2.3") {
+		.Err(_) => true
+		.Ok(_) => false
+	}
 	t.Assert(bad, "leading zero must fail")
 }
 

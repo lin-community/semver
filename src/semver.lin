@@ -35,7 +35,7 @@ fun ParseNonNegInt(s: String) -> I64 ! String {
 		if b < b'0' || b > b'9' {
 			return .Err("semver: non-digit in numeric component")
 		}
-		acc = acc * 10 + ((b - b'0') as I64)
+		acc = acc * 10 + (b - b'0') as I64
 		i += 1
 	}
 	.Ok(acc)
@@ -78,7 +78,13 @@ pub fun Parse(raw: String) -> Version ! String {
 	let maj = try ParseNonNegInt(s.Slice(0, d1))
 	let min = try ParseNonNegInt(rest.Slice(0, d2))
 	let pat = try ParseNonNegInt(rest.Slice(d2 + 1, rest.Len()))
-	.Ok(Version{ major: maj; minor: min; patch: pat; pre: pre; build: build })
+	.Ok(Version{
+		major: maj
+		minor: min
+		patch: pat
+		pre: pre
+		build: build
+	})
 }
 
 fun IsAllDigits(s: String) -> Bool {
@@ -107,9 +113,21 @@ fun ComparePre(a: String, b: String) -> I64 {
 			let na = IsAllDigits(xa)
 			let nb = IsAllDigits(xb)
 			if na && nb {
-				let va = match ParseNonNegInt(xa) { .Ok(v) => v; .Err(_) => 0 }
-				let vb = match ParseNonNegInt(xb) { .Ok(v) => v; .Err(_) => 0 }
-				return if va < vb { -1 } else if va > vb { 1 } else { 0 }
+				let va = match ParseNonNegInt(xa) {
+					.Ok(v) => v
+					.Err(_) => 0
+				}
+				let vb = match ParseNonNegInt(xb) {
+					.Ok(v) => v
+					.Err(_) => 0
+				}
+				return if va < vb {
+					-1
+				} else if va > vb {
+					1
+				} else {
+					0
+				}
 			}
 			if na && !nb { return -1 }
 			if !na && nb { return 1 }
@@ -117,7 +135,13 @@ fun ComparePre(a: String, b: String) -> I64 {
 		}
 		i += 1
 	}
-	if pa.Len() < pb.Len() { -1 } else if pa.Len() > pb.Len() { 1 } else { 0 }
+	if pa.Len() < pb.Len() {
+		-1
+	} else if pa.Len() > pb.Len() {
+		1
+	} else {
+		0
+	}
 }
 
 /// Compares two versions according to SemVer 2.0.0 precedence (`-1`, `0`, or `1`). Build metadata is ignored.
@@ -132,19 +156,34 @@ fun SatisfiesSingle(v: Version, raw: String) -> Bool {
 	let c = TrimWs(raw)
 	if c == "" || c == "*" || c == "latest" { return true }
 	if c.StartsWith(">=") {
-		return match Parse(c.Slice(2, c.Len())) { .Ok(t) => Compare(v, t) >= 0; .Err(_) => false }
+		return match Parse(c.Slice(2, c.Len())) {
+			.Ok(t) => Compare(v, t) >= 0
+			.Err(_) => false
+		}
 	}
 	if c.StartsWith("<=") {
-		return match Parse(c.Slice(2, c.Len())) { .Ok(t) => Compare(v, t) <= 0; .Err(_) => false }
+		return match Parse(c.Slice(2, c.Len())) {
+			.Ok(t) => Compare(v, t) <= 0
+			.Err(_) => false
+		}
 	}
 	if c.StartsWith(">") {
-		return match Parse(c.Slice(1, c.Len())) { .Ok(t) => Compare(v, t) > 0; .Err(_) => false }
+		return match Parse(c.Slice(1, c.Len())) {
+			.Ok(t) => Compare(v, t) > 0
+			.Err(_) => false
+		}
 	}
 	if c.StartsWith("<") {
-		return match Parse(c.Slice(1, c.Len())) { .Ok(t) => Compare(v, t) < 0; .Err(_) => false }
+		return match Parse(c.Slice(1, c.Len())) {
+			.Ok(t) => Compare(v, t) < 0
+			.Err(_) => false
+		}
 	}
 	if c.StartsWith("=") {
-		return match Parse(c.Slice(1, c.Len())) { .Ok(t) => Compare(v, t) == 0; .Err(_) => false }
+		return match Parse(c.Slice(1, c.Len())) {
+			.Ok(t) => Compare(v, t) == 0
+			.Err(_) => false
+		}
 	}
 	if c.StartsWith("^") {
 		return match Parse(c.Slice(1, c.Len())) {
@@ -199,6 +238,7 @@ def Version {
 	}
 
 	/// Returns `true` if two versions have equal SemVer precedence.
+
 	pub fun Equals(self, other: Version) -> Bool {
 		Compare(self, other) == 0
 	}
