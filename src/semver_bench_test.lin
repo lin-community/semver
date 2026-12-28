@@ -1,0 +1,47 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Bench
+fun BenchSemverParse(b: ^testing.Bench) {
+	let samples: List[String] = [
+		"1.2.3", "v0.22.0-beta.2+build.123", "12.345.6789-alpha.1.2", "0.0.1",
+	]
+	let counter: List[I64] = [0]
+	b.Iter { =>
+		let idx = counter[0] % samples.Len()
+		match Parse(samples[idx]) {
+			.Ok(v) => b.Keep(v.major + v.minor + v.patch)
+			.Err(_) => {}
+		}
+		counter.Set(0, counter[0] + 1)
+	}
+}
+
+@Bench
+fun BenchSemverCompare(b: ^testing.Bench) {
+	let a = match Parse("1.2.3-alpha.1") {
+		.Ok(v) => v
+		.Err(_) => return
+	}
+	let c = match Parse("1.2.3-alpha.2") {
+		.Ok(v) => v
+		.Err(_) => return
+	}
+	b.Iter { => b.Keep(Compare(a, c)) }
+}
+
+@Bench
+fun BenchSemverSatisfies(b: ^testing.Bench) {
+	let v = match Parse("1.4.2") {
+		.Ok(x) => x
+		.Err(_) => return
+	}
+	let reqs: List[String] = [">=1.2.0 <2.0.0", "^1.0.0", "~1.4.0", ">=1.4.2"]
+	let counter: List[I64] = [0]
+	b.Iter { =>
+		let idx = counter[0] % reqs.Len()
+		b.Keep(Satisfies(v, reqs[idx]))
+		counter.Set(0, counter[0] + 1)
+	}
+}
