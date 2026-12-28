@@ -40,6 +40,24 @@ fun TestSemverParseAndCompare(t: ^testing.Test) {
 		.Ok(_) => false
 	}
 	t.Assert(bad, "leading zero must fail")
+
+	let overflow = match Parse("99999999999999999999999.0.0") {
+		.Err(_) => true
+		.Ok(_) => false
+	}
+	t.Assert(overflow, "I64 overflow in major component must fail")
+
+	let emptyPre = match Parse("1.0.0-") {
+		.Err(_) => true
+		.Ok(_) => false
+	}
+	t.Assert(emptyPre, "empty pre-release must fail")
+
+	let emptyBuild = match Parse("1.0.0+") {
+		.Err(_) => true
+		.Ok(_) => false
+	}
+	t.Assert(emptyBuild, "empty build metadata must fail")
 }
 
 @Test

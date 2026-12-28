@@ -11,20 +11,24 @@ pub struct Version {
 	pub build: String
 }
 
+@NoGC
 fun TrimWs(s: String) -> String {
 	var a = 0
 	var b = s.Len()
 	for a < b && (s.ByteAt(a) == b' ' || s.ByteAt(a) == b'\t' || s.ByteAt(a) == b'\r' || s.ByteAt(a) == b'\n') {
 		a += 1
 	}
-	for b > a && (s.ByteAt(b - 1) == b' ' || s.ByteAt(b - 1) == b'\t' || s.ByteAt(b - 1) == b'\r' || s.ByteAt(b - 1) == b'\n') {
+	for b > a &&
+			(s.ByteAt(b - 1) == b' ' || s.ByteAt(b - 1) == b'\t' || s.ByteAt(b - 1) == b'\r' || s.ByteAt(b - 1) == b'\n') {
 		b -= 1
 	}
 	s.Slice(a, b)
 }
 
 fun ParseNonNegInt(s: String) -> I64 ! String {
-	if s.Len() == 0 { return .Err("semver: empty numeric component") }
+	if s.Len() == 0 {
+		return .Err("semver: empty numeric component")
+	}
 	if s.Len() > 1 && s.ByteAt(0) == b'0' {
 		return .Err("semver: leading zero in numeric component")
 	}
@@ -35,16 +39,23 @@ fun ParseNonNegInt(s: String) -> I64 ! String {
 		if b < b'0' || b > b'9' {
 			return .Err("semver: non-digit in numeric component")
 		}
-		acc = acc * 10 + (b - b'0') as I64
+		let digit = (b - b'0') as I64
+		if acc > (9223372036854775807 - digit) / 10 {
+			return .Err("semver: numeric component overflows I64")
+		}
+		acc = acc * 10 + digit
 		i += 1
 	}
 	.Ok(acc)
 }
 
+@NoGC
 fun IndexOfByte(s: String, target: U8) -> I64 {
 	var i = 0
 	for i < s.Len() {
-		if s.ByteAt(i) == target { return i }
+		if s.ByteAt(i) == target {
+			return i
+		}
 		i += 1
 	}
 	-1
@@ -61,20 +72,28 @@ pub fun Parse(raw: String) -> Version ! String {
 	if plusIdx >= 0 {
 		build = s.Slice(plusIdx + 1, s.Len())
 		s = s.Slice(0, plusIdx)
-		if build.Len() == 0 { return .Err("semver: empty build metadata") }
+		if build.Len() == 0 {
+			return .Err("semver: empty build metadata")
+		}
 	}
 	var pre = ""
 	let dashIdx = IndexOfByte(s, b'-')
 	if dashIdx >= 0 {
 		pre = s.Slice(dashIdx + 1, s.Len())
 		s = s.Slice(0, dashIdx)
-		if pre.Len() == 0 { return .Err("semver: empty pre-release") }
+		if pre.Len() == 0 {
+			return .Err("semver: empty pre-release")
+		}
 	}
 	let d1 = IndexOfByte(s, b'.')
-	if d1 <= 0 { return .Err("semver: missing minor version") }
+	if d1 <= 0 {
+		return .Err("semver: missing minor version")
+	}
 	let rest = s.Slice(d1 + 1, s.Len())
 	let d2 = IndexOfByte(rest, b'.')
-	if d2 <= 0 { return .Err("semver: missing patch version") }
+	if d2 <= 0 {
+		return .Err("semver: missing patch version")
+	}
 	let maj = try ParseNonNegInt(s.Slice(0, d1))
 	let min = try ParseNonNegInt(rest.Slice(0, d2))
 	let pat = try ParseNonNegInt(rest.Slice(d2 + 1, rest.Len()))
@@ -87,24 +106,39 @@ pub fun Parse(raw: String) -> Version ! String {
 	})
 }
 
+@NoGC
 fun IsAllDigits(s: String) -> Bool {
-	if s.Len() == 0 { return false }
+	if s.Len() == 0 {
+		return false
+	}
 	var i = 0
 	for i < s.Len() {
 		let b = s.ByteAt(i)
-		if b < b'0' || b > b'9' { return false }
+		if b < b'0' || b > b'9' {
+			return false
+		}
 		i += 1
 	}
 	true
 }
 
 fun ComparePre(a: String, b: String) -> I64 {
-	if a == b { return 0 }
-	if a == "" { return 1 }
-	if b == "" { return -1 }
+	if a == b {
+		return 0
+	}
+	if a == "" {
+		return 1
+	}
+	if b == "" {
+		return -1
+	}
 	let pa = a.Split(".")
 	let pb = b.Split(".")
-	let n = if pa.Len() < pb.Len() { pa.Len() } else { pb.Len() }
+	let n = if pa.Len() < pb.Len() {
+		pa.Len()
+	} else {
+		pb.Len()
+	}
 	var i = 0
 	for i < n {
 		let xa = pa[i]
@@ -129,8 +163,12 @@ fun ComparePre(a: String, b: String) -> I64 {
 					0
 				}
 			}
-			if na && !nb { return -1 }
-			if !na && nb { return 1 }
+			if na && !nb {
+				return -1
+			}
+			if !na && nb {
+				return 1
+			}
 			return if xa < xb { -1 } else { 1 }
 		}
 		i += 1
@@ -146,15 +184,23 @@ fun ComparePre(a: String, b: String) -> I64 {
 
 /// Compares two versions according to SemVer 2.0.0 precedence (`-1`, `0`, or `1`). Build metadata is ignored.
 pub fun Compare(a: Version, b: Version) -> I64 {
-	if a.major != b.major { return if a.major < b.major { -1 } else { 1 } }
-	if a.minor != b.minor { return if a.minor < b.minor { -1 } else { 1 } }
-	if a.patch != b.patch { return if a.patch < b.patch { -1 } else { 1 } }
+	if a.major != b.major {
+		return if a.major < b.major { -1 } else { 1 }
+	}
+	if a.minor != b.minor {
+		return if a.minor < b.minor { -1 } else { 1 }
+	}
+	if a.patch != b.patch {
+		return if a.patch < b.patch { -1 } else { 1 }
+	}
 	ComparePre(a.pre, b.pre)
 }
 
 fun SatisfiesSingle(v: Version, raw: String) -> Bool {
 	let c = TrimWs(raw)
-	if c == "" || c == "*" || c == "latest" { return true }
+	if c == "" || c == "*" || c == "latest" {
+		return true
+	}
 	if c.StartsWith(">=") {
 		return match Parse(c.Slice(2, c.Len())) {
 			.Ok(t) => Compare(v, t) >= 0
@@ -188,9 +234,15 @@ fun SatisfiesSingle(v: Version, raw: String) -> Bool {
 	if c.StartsWith("^") {
 		return match Parse(c.Slice(1, c.Len())) {
 			.Ok(t) => {
-				if Compare(v, t) < 0 { return false }
-				if t.major > 0 { return v.major == t.major }
-				if t.minor > 0 { return v.major == 0 && v.minor == t.minor }
+				if Compare(v, t) < 0 {
+					return false
+				}
+				if t.major > 0 {
+					return v.major == t.major
+				}
+				if t.minor > 0 {
+					return v.major == 0 && v.minor == t.minor
+				}
 				v.major == 0 && v.minor == 0 && v.patch == t.patch
 			}
 			.Err(_) => false
@@ -212,7 +264,9 @@ fun SatisfiesSingle(v: Version, raw: String) -> Bool {
 pub fun Satisfies(v: Version, constraint: String) -> Bool {
 	let parts = constraint.Split(",")
 	for p in parts {
-		if !SatisfiesSingle(v, p) { return false }
+		if !SatisfiesSingle(v, p) {
+			return false
+		}
 	}
 	true
 }
