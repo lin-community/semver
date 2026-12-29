@@ -45,3 +45,30 @@ fun BenchSemverSatisfies(b: ^testing.Bench) {
 		counter.Set(0, counter[0] + 1)
 	}
 }
+
+@Bench
+fun BenchSemverRangeMatches(b: ^testing.Bench) {
+	let v = match Parse("1.4.2") {
+		.Ok(x) => x
+		.Err(_) => return
+	}
+	let compiled = match ParseRange("^1.2.0 || >=3.0.0 <4.0.0") {
+		.Ok(r) => r
+		.Err(_) => return
+	}
+	b.Iter { => b.Keep(compiled.Matches(v)) }
+}
+
+@Bench
+fun BenchSemverFormatInto(b: ^testing.Bench) {
+	let v = match Parse("0.22.0-beta.2+build.123") {
+		.Ok(x) => x
+		.Err(_) => return
+	}
+	let sb = StringBuilder.WithCapacity(64)
+	b.Iter { =>
+		sb.Clear()
+		v.FormatInto(sb)
+		b.Keep(sb.Len())
+	}
+}

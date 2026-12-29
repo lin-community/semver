@@ -1,8 +1,15 @@
 //! Pure-Lin SemVer 2.0.0 parser, comparator, and compound version range matcher.
 
-import std.strings
-
 const I64_MAX: I64 = 9223372036854775807
+
+const OP_NONE: U8 = 0 as U8
+const OP_EQ: U8 = 1 as U8
+const OP_GT: U8 = 2 as U8
+const OP_GTE: U8 = 3 as U8
+const OP_LT: U8 = 4 as U8
+const OP_LTE: U8 = 5 as U8
+const OP_CARET: U8 = 6 as U8
+const OP_TILDE: U8 = 7 as U8
 
 /// A parsed SemVer 2.0.0 version (`major.minor.patch[-pre][+build]`).
 pub struct Version {
@@ -26,6 +33,12 @@ struct Comparator {
 	target: Version
 }
 
+struct CompPair {
+	count: I64
+	c0: Comparator
+	c1: Comparator
+}
+
 struct AndSet {
 	anyAll: Bool
 	comps: List[Comparator]
@@ -36,224 +49,6 @@ struct AndSet {
 /// `^`, `~`, `>=`, `<=`, `>`, `<`, `=`, and SemVer 2.0 prerelease matching rules.
 pub struct Range {
 	sets: List[AndSet]
-}
-
-@NoGC
-fun TrimWs(s: String) -> String {
-	var a = 0
-	var b = s.Len()
-	for a < b && (s.ByteAt(a) == b' ' || s.ByteAt(a) == b'\t' || s.ByteAt(a) == b'\r' || s.ByteAt(a) == b'\n') {
-		a += 1
-	}
-	for b > a &&
-			(s.ByteAt(b - 1) == b' ' || s.ByteAt(b - 1) == b'\t' || s.ByteAt(b - 1) == b'\r' || s.ByteAt(b - 1) == b'\n') {
-		b -= 1
-	}
-	s.Slice(a, b)
-}
-
-fun ParseNonNegInt(s: String) -> I64 ! String {
-	if s.Len() == 0 {
-		return .Err("semver: empty numeric component")
-	}
-	if s.Len() > 1 && s.ByteAt(0) == b'0' {
-		return .Err("semver: leading zero in numeric component")
-	}
-	var acc: I64 = 0
-	var i = 0
-	for i < s.Len() {
-		let b = s.ByteAt(i)
-		if b < b'0' || b > b'9' {
-			return .Err("semver: non-digit in numeric component")
-		}
-		let digit = (b - b'0') as I64
-		if acc > (I64_MAX - digit) / 10 {
-			return .Err("semver: numeric component overflows I64")
-		}
-		acc = acc * 10 + digit
-		i += 1
-	}
-	.Ok(acc)
-}
-
-@NoGC
-fun IndexOfByte(s: String, target: U8) -> I64 {
-	var i = 0
-	for i < s.Len() {
-		if s.ByteAt(i) == target {
-			return i
-		}
-		i += 1
-	}
-	-1
-}
-
-@NoGC
-fun IsIdentChar(b: U8) -> Bool {
-	(b >= b'0' && b <= b'9') || (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || b == b'-'
-}
-
-fun ValidateDotIdents(s: String, label: String, rejectLeadingZeroNumeric: Bool) -> Unit ! String {
-	if s.Len() == 0 {
-		return .Err("semver: empty " + label)
-	}
-	let parts = s.Split(".")
-	for p in parts {
-		if p.Len() == 0 {
-			return .Err("semver: empty identifier in " + label)
-		}
-		var allDigits = true
-		var i = 0
-		for i < p.Len() {
-			let b = p.ByteAt(i)
-			if !IsIdentChar(b) {
-				return .Err("semver: invalid character in " + label)
-			}
-			if b < b'0' || b > b'9' {
-				allDigits = false
-			}
-			i += 1
-		}
-		if rejectLeadingZeroNumeric && allDigits && p.Len() > 1 && p.ByteAt(0) == b'0' {
-			return .Err("semver: leading zero in numeric " + label)
-		}
-	}
-	.Ok(.())
-}
-
-/// Parses a SemVer 2.0.0 string (accepts optional leading `v`).
-pub fun Parse(raw: String) -> Version ! String {
-	var s = TrimWs(raw)
-	if s.StartsWith("v") || s.StartsWith("V") {
-		s = s.Slice(1, s.Len())
-	}
-	var build = ""
-	let plusIdx = IndexOfByte(s, b'+')
-	if plusIdx >= 0 {
-		build = s.Slice(plusIdx + 1, s.Len())
-		s = s.Slice(0, plusIdx)
-		try ValidateDotIdents(build, "build metadata", false)
-	}
-	var pre = ""
-	let dashIdx = IndexOfByte(s, b'-')
-	if dashIdx >= 0 {
-		pre = s.Slice(dashIdx + 1, s.Len())
-		s = s.Slice(0, dashIdx)
-		try ValidateDotIdents(pre, "pre-release", true)
-	}
-	let d1 = IndexOfByte(s, b'.')
-	if d1 <= 0 {
-		return .Err("semver: missing minor version")
-	}
-	let rest = s.Slice(d1 + 1, s.Len())
-	let d2 = IndexOfByte(rest, b'.')
-	if d2 <= 0 {
-		return .Err("semver: missing patch version")
-	}
-	let maj = try ParseNonNegInt(s.Slice(0, d1))
-	let min = try ParseNonNegInt(rest.Slice(0, d2))
-	let pat = try ParseNonNegInt(rest.Slice(d2 + 1, rest.Len()))
-	.Ok(Version{
-		major: maj
-		minor: min
-		patch: pat
-		pre: pre
-		build: build
-	})
-}
-
-@NoGC
-fun IsAllDigits(s: String) -> Bool {
-	if s.Len() == 0 {
-		return false
-	}
-	var i = 0
-	for i < s.Len() {
-		let b = s.ByteAt(i)
-		if b < b'0' || b > b'9' {
-			return false
-		}
-		i += 1
-	}
-	true
-}
-
-fun ComparePre(a: String, b: String) -> I64 {
-	if a == b {
-		return 0
-	}
-	if a == "" {
-		return 1
-	}
-	if b == "" {
-		return -1
-	}
-	let pa = a.Split(".")
-	let pb = b.Split(".")
-	let n = if pa.Len() < pb.Len() {
-		pa.Len()
-	} else {
-		pb.Len()
-	}
-	var i = 0
-	for i < n {
-		let xa = pa[i]
-		let xb = pb[i]
-		if xa != xb {
-			let na = IsAllDigits(xa)
-			let nb = IsAllDigits(xb)
-			if na && nb {
-				// Compare numeric identifiers without overflowing I64 on huge numbers.
-				if xa.Len() != xb.Len() {
-					return if xa.Len() < xb.Len() { -1 } else { 1 }
-				}
-				return if xa < xb { -1 } else { 1 }
-			}
-			if na && !nb {
-				return -1
-			}
-			if !na && nb {
-				return 1
-			}
-			return if xa < xb { -1 } else { 1 }
-		}
-		i += 1
-	}
-	if pa.Len() < pb.Len() {
-		-1
-	} else if pa.Len() > pb.Len() {
-		1
-	} else {
-		0
-	}
-}
-
-/// Compares two versions according to SemVer 2.0.0 precedence (`-1`, `0`, or `1`). Build metadata is ignored.
-pub fun Compare(a: Version, b: Version) -> I64 {
-	if a.major != b.major {
-		return if a.major < b.major { -1 } else { 1 }
-	}
-	if a.minor != b.minor {
-		return if a.minor < b.minor { -1 } else { 1 }
-	}
-	if a.patch != b.patch {
-		return if a.patch < b.patch { -1 } else { 1 }
-	}
-	ComparePre(a.pre, b.pre)
-}
-
-fun MkVer(maj: I64, min: I64, pat: I64, pre: String) -> Version {
-	Version{
-		major: maj
-		minor: min
-		patch: pat
-		pre: pre
-		build: ""
-	}
-}
-
-fun IsWildcardToken(s: String) -> Bool {
-	s == "*" || s == "x" || s == "X"
 }
 
 // A parsed full or partial version (`1`, `1.2`, `1.2.x`, `1.2.3-alpha.1`, `*`).
@@ -267,12 +62,338 @@ struct PartialVer {
 	pre: String
 }
 
-fun ParsePartial(raw: String) -> PartialVer ! String {
-	var s = TrimWs(raw)
-	if s.StartsWith("v") || s.StartsWith("V") {
-		s = s.Slice(1, s.Len())
+struct GluedToken {
+	found: Bool
+	hasBareOp: Bool
+	opCode: U8
+	valStart: I64
+	valEnd: I64
+	nextPos: I64
+}
+
+@Inline
+@NoGC
+fun IsWsByte(b: U8) -> Bool {
+	b == b' ' || b == b'\t' || b == b'\r' || b == b'\n'
+}
+
+@Inline
+@NoGC
+fun IsClauseSepByte(b: U8) -> Bool {
+	b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' || b == b','
+}
+
+@Inline
+@NoGC
+fun IsIdentChar(b: U8) -> Bool {
+	(b >= b'0' && b <= b'9') || (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || b == b'-'
+}
+
+@Inline
+@NoGC
+fun TrimWsStart(bs: Slice[U8], start: I64, end: I64) -> I64 {
+	var a = start
+	for a < end && IsWsByte(bs[a]) {
+		a += 1
 	}
-	if s == "*" || s == "x" || s == "X" || s == "latest" {
+	a
+}
+
+@Inline
+@NoGC
+fun TrimWsEnd(bs: Slice[U8], start: I64, end: I64) -> I64 {
+	var b = end
+	for b > start && IsWsByte(bs[b - 1]) {
+		b -= 1
+	}
+	b
+}
+
+@Inline
+@NoGC
+fun FindByteRange(bs: Slice[U8], target: U8, start: I64, end: I64) -> I64 {
+	var i = start
+	for i < end {
+		if bs[i] == target {
+			return i
+		}
+		i += 1
+	}
+	-1
+}
+
+fun ParseNonNegIntRange(bs: Slice[U8], start: I64, end: I64) -> I64 ! String {
+	let len = end - start
+	if len <= 0 {
+		return .Err("semver: empty numeric component")
+	}
+	if len > 1 && bs[start] == b'0' {
+		return .Err("semver: leading zero in numeric component")
+	}
+	var acc: I64 = 0
+	var i = start
+	for i < end {
+		let b = bs[i]
+		if b < b'0' || b > b'9' {
+			return .Err("semver: non-digit in numeric component")
+		}
+		let digit = (b - b'0') as I64
+		if acc > (I64_MAX - digit) / 10 {
+			return .Err("semver: numeric component overflows I64")
+		}
+		acc = acc * 10 + digit
+		i += 1
+	}
+	.Ok(acc)
+}
+
+fun ValidateDotIdentsRange(
+	bs: Slice[U8],
+	start: I64,
+	end: I64,
+	label: String,
+	rejectLeadingZeroNumeric: Bool,
+) -> Unit ! String {
+	if start >= end {
+		return .Err("semver: empty " + label)
+	}
+	var segStart = start
+	var i = start
+	for i <= end {
+		if i == end || bs[i] == b'.' {
+			let segLen = i - segStart
+			if segLen == 0 {
+				return .Err("semver: empty identifier in " + label)
+			}
+			var allDigits = true
+			var k = segStart
+			for k < i {
+				let b = bs[k]
+				if !IsIdentChar(b) {
+					return .Err("semver: invalid character in " + label)
+				}
+				if b < b'0' || b > b'9' {
+					allDigits = false
+				}
+				k += 1
+			}
+			if rejectLeadingZeroNumeric && allDigits && segLen > 1 && bs[segStart] == b'0' {
+				return .Err("semver: leading zero in numeric " + label)
+			}
+			segStart = i + 1
+		}
+		i += 1
+	}
+	.Ok(.())
+}
+
+/// Parses a SemVer 2.0.0 string (accepts optional leading `v`).
+pub fun Parse(raw: String) -> Version ! String {
+	let bs = raw.Bytes()
+	var a = TrimWsStart(bs, 0, bs.Len())
+	var b = TrimWsEnd(bs, a, bs.Len())
+	if a < b && (bs[a] == b'v' || bs[a] == b'V') {
+		a += 1
+	}
+	var build = ""
+	let plusIdx = FindByteRange(bs, b'+', a, b)
+	if plusIdx >= 0 {
+		try ValidateDotIdentsRange(bs, plusIdx + 1, b, "build metadata", false)
+		build = raw.Slice(plusIdx + 1, b)
+		b = plusIdx
+	}
+	var pre = ""
+	let dashIdx = FindByteRange(bs, b'-', a, b)
+	if dashIdx >= 0 {
+		try ValidateDotIdentsRange(bs, dashIdx + 1, b, "pre-release", true)
+		pre = raw.Slice(dashIdx + 1, b)
+		b = dashIdx
+	}
+	let d1 = FindByteRange(bs, b'.', a, b)
+	if d1 <= a {
+		return .Err("semver: missing minor version")
+	}
+	let d2 = FindByteRange(bs, b'.', d1 + 1, b)
+	if d2 <= d1 + 1 {
+		return .Err("semver: missing patch version")
+	}
+	let maj = try ParseNonNegIntRange(bs, a, d1)
+	let min = try ParseNonNegIntRange(bs, d1 + 1, d2)
+	let pat = try ParseNonNegIntRange(bs, d2 + 1, b)
+	.Ok(Version{
+		major: maj
+		minor: min
+		patch: pat
+		pre: pre
+		build: build
+	})
+}
+
+@Inline
+@NoGC
+fun IsAllDigitsRange(bs: Slice[U8], start: I64, end: I64) -> Bool {
+	if start >= end {
+		return false
+	}
+	var i = start
+	for i < end {
+		let b = bs[i]
+		if b < b'0' || b > b'9' {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+@Inline
+@NoGC
+fun CompareBytesLex(ab: Slice[U8], aStart: I64, aEnd: I64, bb: Slice[U8], bStart: I64, bEnd: I64) -> I64 {
+	let aLen = aEnd - aStart
+	let bLen = bEnd - bStart
+	let n = if aLen < bLen { aLen } else { bLen }
+	var i: I64 = 0
+	for i < n {
+		let ca = ab[aStart + i]
+		let cb = bb[bStart + i]
+		if ca != cb {
+			return if ca < cb { -1 } else { 1 }
+		}
+		i += 1
+	}
+	if aLen < bLen {
+		-1
+	} else if aLen > bLen {
+		1
+	} else {
+		0
+	}
+}
+
+@NoGC
+fun ComparePre(a: String, b: String) -> I64 {
+	let ab = a.Bytes()
+	let bb = b.Bytes()
+	let aLen = ab.Len()
+	let bLen = bb.Len()
+	if aLen == 0 {
+		return if bLen == 0 { 0 } else { 1 }
+	}
+	if bLen == 0 {
+		return -1
+	}
+	var ia: I64 = 0
+	var ib: I64 = 0
+	for ia < aLen && ib < bLen {
+		var aEnd = ia
+		for aEnd < aLen && ab[aEnd] != b'.' {
+			aEnd += 1
+		}
+		var bEnd = ib
+		for bEnd < bLen && bb[bEnd] != b'.' {
+			bEnd += 1
+		}
+		let segA = aEnd - ia
+		let segB = bEnd - ib
+		// Fast equality check before classifying numeric vs alphanumeric.
+		var same = segA == segB
+		if same {
+			var k: I64 = 0
+			for k < segA {
+				if ab[ia + k] != bb[ib + k] {
+					same = false
+					break
+				}
+				k += 1
+			}
+		}
+		if !same {
+			let na = IsAllDigitsRange(ab, ia, aEnd)
+			let nb = IsAllDigitsRange(bb, ib, bEnd)
+			if na && nb {
+				// Compare numeric identifiers without overflowing I64 on huge numbers.
+				if segA != segB {
+					return if segA < segB { -1 } else { 1 }
+				}
+				return CompareBytesLex(ab, ia, aEnd, bb, ib, bEnd)
+			}
+			if na && !nb {
+				return -1
+			}
+			if !na && nb {
+				return 1
+			}
+			return CompareBytesLex(ab, ia, aEnd, bb, ib, bEnd)
+		}
+		ia = aEnd + 1
+		ib = bEnd + 1
+	}
+	let aHasMore = ia <= aLen
+	let bHasMore = ib <= bLen
+	if !aHasMore && !bHasMore {
+		0
+	} else if !aHasMore {
+		-1
+	} else {
+		1
+	}
+}
+
+/// Compares two versions according to SemVer 2.0.0 precedence (`-1`, `0`, or `1`). Build metadata is ignored.
+@NoGC
+pub fun Compare(a: Version, b: Version) -> I64 {
+	if a.major != b.major {
+		return if a.major < b.major { -1 } else { 1 }
+	}
+	if a.minor != b.minor {
+		return if a.minor < b.minor { -1 } else { 1 }
+	}
+	if a.patch != b.patch {
+		return if a.patch < b.patch { -1 } else { 1 }
+	}
+	ComparePre(a.pre, b.pre)
+}
+
+@Inline
+fun MkVer(maj: I64, min: I64, pat: I64, pre: String) -> Version {
+	Version{
+		major: maj
+		minor: min
+		patch: pat
+		pre: pre
+		build: ""
+	}
+}
+
+@Inline
+fun EmptyComp() -> Comparator {
+	Comparator{ op: .Eq; target: MkVer(0, 0, 0, "") }
+}
+
+@Inline
+@NoGC
+fun IsWildcardRange(bs: Slice[U8], start: I64, end: I64) -> Bool {
+	if end - start != 1 {
+		return false
+	}
+	let b = bs[start]
+	b == b'*' || b == b'x' || b == b'X'
+}
+
+@Inline
+@NoGC
+fun IsLatestRange(bs: Slice[U8], start: I64, end: I64) -> Bool {
+	end - start == 6 && bs[start] == b'l' && bs[start + 1] == b'a' && bs[start + 2] == b't' &&
+		bs[start + 3] == b'e' && bs[start + 4] == b's' && bs[start + 5] == b't'
+}
+
+fun ParsePartialRange(raw: String, bs: Slice[U8], start: I64, end: I64) -> PartialVer ! String {
+	var a = TrimWsStart(bs, start, end)
+	var b = TrimWsEnd(bs, a, end)
+	if a < b && (bs[a] == b'v' || bs[a] == b'V') {
+		a += 1
+	}
+	if IsWildcardRange(bs, a, b) || IsLatestRange(bs, a, b) {
 		return .Ok(PartialVer{
 			hasMajor: false
 			hasMinor: false
@@ -283,35 +404,65 @@ fun ParsePartial(raw: String) -> PartialVer ! String {
 			pre: ""
 		})
 	}
-	let plusIdx = IndexOfByte(s, b'+')
+	let plusIdx = FindByteRange(bs, b'+', a, b)
 	if plusIdx >= 0 {
-		let build = s.Slice(plusIdx + 1, s.Len())
-		s = s.Slice(0, plusIdx)
-		try ValidateDotIdents(build, "build metadata", false)
+		try ValidateDotIdentsRange(bs, plusIdx + 1, b, "build metadata", false)
+		b = plusIdx
 	}
 	var pre = ""
-	let dashIdx = IndexOfByte(s, b'-')
+	let dashIdx = FindByteRange(bs, b'-', a, b)
 	if dashIdx >= 0 {
-		pre = s.Slice(dashIdx + 1, s.Len())
-		s = s.Slice(0, dashIdx)
-		try ValidateDotIdents(pre, "pre-release", true)
+		try ValidateDotIdentsRange(bs, dashIdx + 1, b, "pre-release", true)
+		pre = raw.Slice(dashIdx + 1, b)
+		b = dashIdx
 	}
-	let parts = s.Split(".")
-	if parts.Len() == 0 || parts.Len() > 3 {
-		return .Err("semver: invalid partial version")
-	}
-	let p0 = parts[0]
-	if p0 == "" {
+	if a >= b {
 		return .Err("semver: empty major version")
 	}
-	if IsWildcardToken(p0) {
+	let d1 = FindByteRange(bs, b'.', a, b)
+	if d1 < 0 {
+		if IsWildcardRange(bs, a, b) {
+			if pre != "" {
+				return .Err("semver: wildcard cannot have pre-release")
+			}
+			return .Ok(PartialVer{
+				hasMajor: false
+				hasMinor: false
+				hasPatch: false
+				major: 0
+				minor: 0
+				patch: 0
+				pre: ""
+			})
+		}
+		let maj = try ParseNonNegIntRange(bs, a, b)
+		return .Ok(PartialVer{
+			hasMajor: true
+			hasMinor: false
+			hasPatch: false
+			major: maj
+			minor: 0
+			patch: 0
+			pre: pre
+		})
+	}
+	if d1 == a {
+		return .Err("semver: empty major version")
+	}
+	let d2 = FindByteRange(bs, b'.', d1 + 1, b)
+	if d2 >= 0 && FindByteRange(bs, b'.', d2 + 1, b) >= 0 {
+		return .Err("semver: invalid partial version")
+	}
+	let p1Start = d1 + 1
+	let p1End = if d2 >= 0 { d2 } else { b }
+	if IsWildcardRange(bs, a, d1) {
 		if pre != "" {
 			return .Err("semver: wildcard cannot have pre-release")
 		}
-		if parts.Len() >= 2 && !IsWildcardToken(parts[1]) {
+		if !IsWildcardRange(bs, p1Start, p1End) {
 			return .Err("semver: invalid minor after wildcard major")
 		}
-		if parts.Len() == 3 && !IsWildcardToken(parts[2]) {
+		if d2 >= 0 && !IsWildcardRange(bs, d2 + 1, b) {
 			return .Err("semver: invalid patch after wildcard major")
 		}
 		return .Ok(PartialVer{
@@ -324,27 +475,15 @@ fun ParsePartial(raw: String) -> PartialVer ! String {
 			pre: ""
 		})
 	}
-	let maj = try ParseNonNegInt(p0)
-	if parts.Len() == 1 {
-		return .Ok(PartialVer{
-			hasMajor: true
-			hasMinor: false
-			hasPatch: false
-			major: maj
-			minor: 0
-			patch: 0
-			pre: pre
-		})
-	}
-	let p1 = parts[1]
-	if p1 == "" {
+	let maj = try ParseNonNegIntRange(bs, a, d1)
+	if p1Start >= p1End {
 		return .Err("semver: empty minor version")
 	}
-	if IsWildcardToken(p1) {
+	if IsWildcardRange(bs, p1Start, p1End) {
 		if pre != "" {
 			return .Err("semver: wildcard cannot have pre-release")
 		}
-		if parts.Len() == 3 && !IsWildcardToken(parts[2]) {
+		if d2 >= 0 && !IsWildcardRange(bs, d2 + 1, b) {
 			return .Err("semver: invalid patch after wildcard minor")
 		}
 		return .Ok(PartialVer{
@@ -357,8 +496,8 @@ fun ParsePartial(raw: String) -> PartialVer ! String {
 			pre: ""
 		})
 	}
-	let min = try ParseNonNegInt(p1)
-	if parts.Len() == 2 {
+	let min = try ParseNonNegIntRange(bs, p1Start, p1End)
+	if d2 < 0 {
 		return .Ok(PartialVer{
 			hasMajor: true
 			hasMinor: true
@@ -369,11 +508,11 @@ fun ParsePartial(raw: String) -> PartialVer ! String {
 			pre: pre
 		})
 	}
-	let p2 = parts[2]
-	if p2 == "" {
+	let p2Start = d2 + 1
+	if p2Start >= b {
 		return .Err("semver: empty patch version")
 	}
-	if IsWildcardToken(p2) {
+	if IsWildcardRange(bs, p2Start, b) {
 		if pre != "" {
 			return .Err("semver: wildcard cannot have pre-release")
 		}
@@ -387,7 +526,7 @@ fun ParsePartial(raw: String) -> PartialVer ! String {
 			pre: ""
 		})
 	}
-	let pat = try ParseNonNegInt(p2)
+	let pat = try ParseNonNegIntRange(bs, p2Start, b)
 	.Ok(PartialVer{
 		hasMajor: true
 		hasMinor: true
@@ -399,266 +538,491 @@ fun ParsePartial(raw: String) -> PartialVer ! String {
 	})
 }
 
-fun AddUpperBound(out: List[Comparator], maj: I64, min: I64, pat: I64) {
-	out.Push(Comparator{ op: .Lt; target: MkVer(maj, min, pat, "0") })
-}
-
-fun AppendCaret(out: List[Comparator], p: PartialVer) {
+fun MakeCaretPair(p: PartialVer) -> CompPair {
 	if !p.hasMajor {
-		return
+		return CompPair{ count: 0; c0: EmptyComp(); c1: EmptyComp() }
 	}
-	out.Push(Comparator{ op: .Gte; target: MkVer(p.major, p.minor, p.patch, p.pre) })
+	let lo = Comparator{ op: .Gte; target: MkVer(p.major, p.minor, p.patch, p.pre) }
 	if p.major > 0 {
 		if p.major < I64_MAX {
-			AddUpperBound(out, p.major + 1, 0, 0)
+			return CompPair{
+				count: 2
+				c0: lo
+				c1: Comparator{ op: .Lt; target: MkVer(p.major + 1, 0, 0, "0") }
+			}
 		}
-		return
+		return CompPair{ count: 1; c0: lo; c1: EmptyComp() }
 	}
 	if !p.hasMinor {
-		AddUpperBound(out, 1, 0, 0)
-		return
+		return CompPair{
+			count: 2
+			c0: lo
+			c1: Comparator{ op: .Lt; target: MkVer(1, 0, 0, "0") }
+		}
 	}
 	if p.minor > 0 {
-		if p.minor < I64_MAX {
-			AddUpperBound(out, 0, p.minor + 1, 0)
+		let hi = if p.minor < I64_MAX {
+			Comparator{ op: .Lt; target: MkVer(0, p.minor + 1, 0, "0") }
 		} else {
-			AddUpperBound(out, 1, 0, 0)
+			Comparator{ op: .Lt; target: MkVer(1, 0, 0, "0") }
 		}
-		return
+		return CompPair{ count: 2; c0: lo; c1: hi }
 	}
 	if !p.hasPatch {
-		AddUpperBound(out, 0, 1, 0)
-		return
+		return CompPair{
+			count: 2
+			c0: lo
+			c1: Comparator{ op: .Lt; target: MkVer(0, 1, 0, "0") }
+		}
 	}
-	if p.patch < I64_MAX {
-		AddUpperBound(out, 0, 0, p.patch + 1)
+	let hi = if p.patch < I64_MAX {
+		Comparator{ op: .Lt; target: MkVer(0, 0, p.patch + 1, "0") }
 	} else {
-		AddUpperBound(out, 0, 1, 0)
+		Comparator{ op: .Lt; target: MkVer(0, 1, 0, "0") }
 	}
+	CompPair{ count: 2; c0: lo; c1: hi }
 }
 
-fun AppendTilde(out: List[Comparator], p: PartialVer) {
+fun MakeTildePair(p: PartialVer) -> CompPair {
 	if !p.hasMajor {
-		return
+		return CompPair{ count: 0; c0: EmptyComp(); c1: EmptyComp() }
 	}
-	out.Push(Comparator{ op: .Gte; target: MkVer(p.major, p.minor, p.patch, p.pre) })
+	let lo = Comparator{ op: .Gte; target: MkVer(p.major, p.minor, p.patch, p.pre) }
 	if !p.hasMinor {
 		if p.major < I64_MAX {
-			AddUpperBound(out, p.major + 1, 0, 0)
+			return CompPair{
+				count: 2
+				c0: lo
+				c1: Comparator{ op: .Lt; target: MkVer(p.major + 1, 0, 0, "0") }
+			}
 		}
-		return
+		return CompPair{ count: 1; c0: lo; c1: EmptyComp() }
 	}
 	if p.minor < I64_MAX {
-		AddUpperBound(out, p.major, p.minor + 1, 0)
-	} else if p.major < I64_MAX {
-		AddUpperBound(out, p.major + 1, 0, 0)
+		return CompPair{
+			count: 2
+			c0: lo
+			c1: Comparator{ op: .Lt; target: MkVer(p.major, p.minor + 1, 0, "0") }
+		}
 	}
+	if p.major < I64_MAX {
+		return CompPair{
+			count: 2
+			c0: lo
+			c1: Comparator{ op: .Lt; target: MkVer(p.major + 1, 0, 0, "0") }
+		}
+	}
+	CompPair{ count: 1; c0: lo; c1: EmptyComp() }
 }
 
-fun AppendXRange(out: List[Comparator], p: PartialVer) {
+fun MakeXRangePair(p: PartialVer) -> CompPair {
 	if !p.hasMajor {
-		return
+		return CompPair{ count: 0; c0: EmptyComp(); c1: EmptyComp() }
 	}
-	out.Push(Comparator{ op: .Gte; target: MkVer(p.major, p.minor, p.patch, "") })
+	let lo = Comparator{ op: .Gte; target: MkVer(p.major, p.minor, p.patch, "") }
 	if !p.hasMinor {
 		if p.major < I64_MAX {
-			AddUpperBound(out, p.major + 1, 0, 0)
+			return CompPair{
+				count: 2
+				c0: lo
+				c1: Comparator{ op: .Lt; target: MkVer(p.major + 1, 0, 0, "0") }
+			}
 		}
-		return
+		return CompPair{ count: 1; c0: lo; c1: EmptyComp() }
 	}
 	if p.minor < I64_MAX {
-		AddUpperBound(out, p.major, p.minor + 1, 0)
-	} else if p.major < I64_MAX {
-		AddUpperBound(out, p.major + 1, 0, 0)
+		return CompPair{
+			count: 2
+			c0: lo
+			c1: Comparator{ op: .Lt; target: MkVer(p.major, p.minor + 1, 0, "0") }
+		}
 	}
+	if p.major < I64_MAX {
+		return CompPair{
+			count: 2
+			c0: lo
+			c1: Comparator{ op: .Lt; target: MkVer(p.major + 1, 0, 0, "0") }
+		}
+	}
+	CompPair{ count: 1; c0: lo; c1: EmptyComp() }
 }
 
-fun AppendToken(out: List[Comparator], tok: String) -> Unit ! String {
-	if tok == "" || tok == "*" || tok == "x" || tok == "X" || tok == "latest" {
-		return .Ok(.())
+fun BuildHyphenPair(raw: String, bs: Slice[U8], t0: GluedToken, t2: GluedToken) -> CompPair ! String {
+	if t0.hasBareOp || t2.hasBareOp {
+		return .Err("semver: invalid partial version")
 	}
-	if tok.StartsWith(">=") {
-		let rest = tok.Slice(2, tok.Len())
-		if TrimWs(rest).Len() == 0 {
+	let lo = try ParsePartialRange(raw, bs, t0.valStart, t0.valEnd)
+	let hi = try ParsePartialRange(raw, bs, t2.valStart, t2.valEnd)
+	var count: I64 = 0
+	var c0 = EmptyComp()
+	var c1 = EmptyComp()
+	if lo.hasMajor {
+		c0 = Comparator{ op: .Gte; target: MkVer(lo.major, lo.minor, lo.patch, lo.pre) }
+		count = 1
+	}
+	if hi.hasMajor {
+		var hasHi = false
+		var hc = EmptyComp()
+		if hi.hasPatch {
+			hc = Comparator{ op: .Lte; target: MkVer(hi.major, hi.minor, hi.patch, hi.pre) }
+			hasHi = true
+		} else if hi.hasMinor {
+			if hi.minor < I64_MAX {
+				hc = Comparator{ op: .Lt; target: MkVer(hi.major, hi.minor + 1, 0, "0") }
+				hasHi = true
+			} else if hi.major < I64_MAX {
+				hc = Comparator{ op: .Lt; target: MkVer(hi.major + 1, 0, 0, "0") }
+				hasHi = true
+			}
+		} else if hi.major < I64_MAX {
+			hc = Comparator{ op: .Lt; target: MkVer(hi.major + 1, 0, 0, "0") }
+			hasHi = true
+		}
+		if hasHi {
+			if count == 0 {
+				c0 = hc
+				count = 1
+			} else {
+				c1 = hc
+				count = 2
+			}
+		}
+	}
+	.Ok(CompPair{ count: count; c0: c0; c1: c1 })
+}
+
+fun BuildTokenComps(raw: String, bs: Slice[U8], tok: GluedToken) -> CompPair ! String {
+	var op = tok.opCode
+	var vs = tok.valStart
+	let ve = tok.valEnd
+	if !tok.hasBareOp {
+		if vs >= ve || IsWildcardRange(bs, vs, ve) || IsLatestRange(bs, vs, ve) {
+			return .Ok(CompPair{ count: 0; c0: EmptyComp(); c1: EmptyComp() })
+		}
+		let b0 = bs[vs]
+		if b0 == b'>' {
+			if vs + 1 < ve && bs[vs + 1] == b'=' {
+				op = OP_GTE
+				vs += 2
+			} else {
+				op = OP_GT
+				vs += 1
+			}
+		} else if b0 == b'<' {
+			if vs + 1 < ve && bs[vs + 1] == b'=' {
+				op = OP_LTE
+				vs += 2
+			} else {
+				op = OP_LT
+				vs += 1
+			}
+		} else if b0 == b'^' {
+			op = OP_CARET
+			vs += 1
+		} else if b0 == b'~' {
+			op = OP_TILDE
+			vs += 1
+		} else if b0 == b'=' {
+			op = OP_EQ
+			vs += 1
+		}
+	}
+	let ts = TrimWsStart(bs, vs, ve)
+	let te = TrimWsEnd(bs, ts, ve)
+	if op == OP_GTE {
+		if ts >= te {
 			return .Err("semver: '>=' requires a version operand")
 		}
-		let p = try ParsePartial(rest)
+		let p = try ParsePartialRange(raw, bs, ts, te)
 		if !p.hasMajor {
-			return .Ok(.())
+			return .Ok(CompPair{ count: 0; c0: EmptyComp(); c1: EmptyComp() })
 		}
-		out.Push(Comparator{ op: .Gte; target: MkVer(p.major, p.minor, p.patch, p.pre) })
-		return .Ok(.())
+		return .Ok(CompPair{
+			count: 1
+			c0: Comparator{ op: .Gte; target: MkVer(p.major, p.minor, p.patch, p.pre) }
+			c1: EmptyComp()
+		})
 	}
-	if tok.StartsWith("<=") {
-		let rest = tok.Slice(2, tok.Len())
-		if TrimWs(rest).Len() == 0 {
+	if op == OP_LTE {
+		if ts >= te {
 			return .Err("semver: '<=' requires a version operand")
 		}
-		let p = try ParsePartial(rest)
+		let p = try ParsePartialRange(raw, bs, ts, te)
 		if !p.hasMajor {
-			return .Ok(.())
+			return .Ok(CompPair{ count: 0; c0: EmptyComp(); c1: EmptyComp() })
 		}
 		if p.hasPatch {
-			out.Push(Comparator{ op: .Lte; target: MkVer(p.major, p.minor, p.patch, p.pre) })
-		} else if p.hasMinor {
-			if p.minor < I64_MAX {
-				AddUpperBound(out, p.major, p.minor + 1, 0)
-			} else if p.major < I64_MAX {
-				AddUpperBound(out, p.major + 1, 0, 0)
-			}
-		} else if p.major < I64_MAX {
-			AddUpperBound(out, p.major + 1, 0, 0)
+			return .Ok(CompPair{
+				count: 1
+				c0: Comparator{ op: .Lte; target: MkVer(p.major, p.minor, p.patch, p.pre) }
+				c1: EmptyComp()
+			})
 		}
-		return .Ok(.())
+		if p.hasMinor {
+			if p.minor < I64_MAX {
+				return .Ok(CompPair{
+					count: 1
+					c0: Comparator{ op: .Lt; target: MkVer(p.major, p.minor + 1, 0, "0") }
+					c1: EmptyComp()
+				})
+			}
+			if p.major < I64_MAX {
+				return .Ok(CompPair{
+					count: 1
+					c0: Comparator{ op: .Lt; target: MkVer(p.major + 1, 0, 0, "0") }
+					c1: EmptyComp()
+				})
+			}
+			return .Ok(CompPair{ count: 0; c0: EmptyComp(); c1: EmptyComp() })
+		}
+		if p.major < I64_MAX {
+			return .Ok(CompPair{
+				count: 1
+				c0: Comparator{ op: .Lt; target: MkVer(p.major + 1, 0, 0, "0") }
+				c1: EmptyComp()
+			})
+		}
+		return .Ok(CompPair{ count: 0; c0: EmptyComp(); c1: EmptyComp() })
 	}
-	if tok.StartsWith(">") {
-		let rest = tok.Slice(1, tok.Len())
-		if TrimWs(rest).Len() == 0 {
+	if op == OP_GT {
+		if ts >= te {
 			return .Err("semver: '>' requires a version operand")
 		}
-		let p = try ParsePartial(rest)
+		let p = try ParsePartialRange(raw, bs, ts, te)
 		if !p.hasMajor {
 			return .Err("semver: '>' requires a numeric version")
 		}
 		if p.hasPatch {
-			out.Push(Comparator{ op: .Gt; target: MkVer(p.major, p.minor, p.patch, p.pre) })
-		} else if p.hasMinor {
-			if p.minor < I64_MAX {
-				out.Push(Comparator{ op: .Gte; target: MkVer(p.major, p.minor + 1, 0, "") })
-			} else if p.major < I64_MAX {
-				out.Push(Comparator{ op: .Gte; target: MkVer(p.major + 1, 0, 0, "") })
-			} else {
-				out.Push(Comparator{ op: .Gt; target: MkVer(I64_MAX, I64_MAX, I64_MAX, "") })
-			}
-		} else if p.major < I64_MAX {
-			out.Push(Comparator{ op: .Gte; target: MkVer(p.major + 1, 0, 0, "") })
-		} else {
-			out.Push(Comparator{ op: .Gt; target: MkVer(I64_MAX, I64_MAX, I64_MAX, "") })
+			return .Ok(CompPair{
+				count: 1
+				c0: Comparator{ op: .Gt; target: MkVer(p.major, p.minor, p.patch, p.pre) }
+				c1: EmptyComp()
+			})
 		}
-		return .Ok(.())
+		if p.hasMinor {
+			if p.minor < I64_MAX {
+				return .Ok(CompPair{
+					count: 1
+					c0: Comparator{ op: .Gte; target: MkVer(p.major, p.minor + 1, 0, "") }
+					c1: EmptyComp()
+				})
+			}
+			if p.major < I64_MAX {
+				return .Ok(CompPair{
+					count: 1
+					c0: Comparator{ op: .Gte; target: MkVer(p.major + 1, 0, 0, "") }
+					c1: EmptyComp()
+				})
+			}
+			return .Ok(CompPair{
+				count: 1
+				c0: Comparator{ op: .Gt; target: MkVer(I64_MAX, I64_MAX, I64_MAX, "") }
+				c1: EmptyComp()
+			})
+		}
+		if p.major < I64_MAX {
+			return .Ok(CompPair{
+				count: 1
+				c0: Comparator{ op: .Gte; target: MkVer(p.major + 1, 0, 0, "") }
+				c1: EmptyComp()
+			})
+		}
+		return .Ok(CompPair{
+			count: 1
+			c0: Comparator{ op: .Gt; target: MkVer(I64_MAX, I64_MAX, I64_MAX, "") }
+			c1: EmptyComp()
+		})
 	}
-	if tok.StartsWith("<") {
-		let rest = tok.Slice(1, tok.Len())
-		if TrimWs(rest).Len() == 0 {
+	if op == OP_LT {
+		if ts >= te {
 			return .Err("semver: '<' requires a version operand")
 		}
-		let p = try ParsePartial(rest)
+		let p = try ParsePartialRange(raw, bs, ts, te)
 		if !p.hasMajor {
 			return .Err("semver: '<' requires a numeric version")
 		}
 		let pre = if p.hasPatch { p.pre } else { "0" }
-		out.Push(Comparator{ op: .Lt; target: MkVer(p.major, p.minor, p.patch, pre) })
-		return .Ok(.())
+		return .Ok(CompPair{
+			count: 1
+			c0: Comparator{ op: .Lt; target: MkVer(p.major, p.minor, p.patch, pre) }
+			c1: EmptyComp()
+		})
 	}
-	if tok.StartsWith("^") {
-		let rest = tok.Slice(1, tok.Len())
-		if TrimWs(rest).Len() == 0 {
+	if op == OP_CARET {
+		if ts >= te {
 			return .Err("semver: '^' requires a version operand")
 		}
-		let p = try ParsePartial(rest)
-		AppendCaret(out, p)
-		return .Ok(.())
+		let p = try ParsePartialRange(raw, bs, ts, te)
+		return .Ok(MakeCaretPair(p))
 	}
-	if tok.StartsWith("~") {
-		let rest = tok.Slice(1, tok.Len())
-		if TrimWs(rest).Len() == 0 {
+	if op == OP_TILDE {
+		if ts >= te {
 			return .Err("semver: '~' requires a version operand")
 		}
-		let p = try ParsePartial(rest)
-		AppendTilde(out, p)
-		return .Ok(.())
+		let p = try ParsePartialRange(raw, bs, ts, te)
+		return .Ok(MakeTildePair(p))
 	}
-	var raw = tok
-	if raw.StartsWith("=") {
-		raw = raw.Slice(1, raw.Len())
-		if TrimWs(raw).Len() == 0 {
-			return .Err("semver: '=' requires a version operand")
-		}
+	if op == OP_EQ && ts >= te {
+		return .Err("semver: '=' requires a version operand")
 	}
-	let p = try ParsePartial(raw)
+	let p = try ParsePartialRange(raw, bs, ts, te)
 	if !p.hasMajor {
-		return .Ok(.())
+		return .Ok(CompPair{ count: 0; c0: EmptyComp(); c1: EmptyComp() })
 	}
 	if p.hasPatch {
-		out.Push(Comparator{ op: .Eq; target: MkVer(p.major, p.minor, p.patch, p.pre) })
-	} else {
-		AppendXRange(out, p)
+		return .Ok(CompPair{
+			count: 1
+			c0: Comparator{ op: .Eq; target: MkVer(p.major, p.minor, p.patch, p.pre) }
+			c1: EmptyComp()
+		})
 	}
-	.Ok(.())
+	.Ok(MakeXRangePair(p))
 }
 
-// Tokenizes an AND clause by spaces, tabs, and commas, while gluing standalone
-// operator tokens (`>=`, `<=`, `>`, `<`, `=`, `^`, `~`) to the following version.
-fun TokenizeAndClause(clause: String) -> List[String] {
-	let raw = List[String].New()
-	let n = clause.Len()
-	var i = 0
-	for i < n {
-		for i < n &&
-				(clause.ByteAt(i) == b' ' || clause.ByteAt(i) == b'\t' ||
-				clause.ByteAt(i) == b'\r' || clause.ByteAt(i) == b'\n' || clause.ByteAt(i) == b',') {
-			i += 1
+@Inline
+@NoGC
+fun ClassifyBareOp(bs: Slice[U8], start: I64, end: I64) -> U8 {
+	let len = end - start
+	if len == 1 {
+		let b0 = bs[start]
+		if b0 == b'>' {
+			return OP_GT
 		}
-		if i >= n {
-			break
+		if b0 == b'<' {
+			return OP_LT
 		}
-		let start = i
-		for i < n && clause.ByteAt(i) != b' ' && clause.ByteAt(i) != b'\t' &&
-				clause.ByteAt(i) != b'\r' && clause.ByteAt(i) != b'\n' && clause.ByteAt(i) != b',' {
-			i += 1
+		if b0 == b'=' {
+			return OP_EQ
 		}
-		raw.Push(clause.Slice(start, i))
+		if b0 == b'^' {
+			return OP_CARET
+		}
+		if b0 == b'~' {
+			return OP_TILDE
+		}
+		return OP_NONE
 	}
-	let out = List[String].New()
-	i = 0
-	for i < raw.Len() {
-		let tok = raw[i]
-		let isBareOp = tok == ">=" || tok == "<=" || tok == ">" || tok == "<" || tok == "=" || tok == "^" || tok == "~"
-		if isBareOp && i + 1 < raw.Len() {
-			out.Push(tok + raw[i + 1])
-			i += 2
-		} else {
-			out.Push(tok)
-			i += 1
+	if len == 2 && bs[start + 1] == b'=' {
+		if bs[start] == b'>' {
+			return OP_GTE
+		}
+		if bs[start] == b'<' {
+			return OP_LTE
 		}
 	}
-	out
+	OP_NONE
 }
 
-fun ParseAndSet(clause: String) -> AndSet ! String {
-	let toks = TokenizeAndClause(clause)
-	let comps = List[Comparator].New()
-	if toks.Len() == 0 {
-		return .Ok(AndSet{ anyAll: true; comps: comps })
+// Reads the next space/comma-delimited token in `bs[pos..end]`, gluing standalone
+// operator tokens (`>=`, `<=`, `>`, `<`, `=`, `^`, `~`) to the following token without allocating.
+@NoGC
+fun NextGluedToken(bs: Slice[U8], pos: I64, end: I64) -> GluedToken {
+	var i = pos
+	for i < end && IsClauseSepByte(bs[i]) {
+		i += 1
 	}
-	// Hyphen range: `<a> - <b>`
-	if toks.Len() == 3 && toks[1] == "-" {
-		let lo = try ParsePartial(toks[0])
-		let hi = try ParsePartial(toks[2])
-		if lo.hasMajor {
-			comps.Push(Comparator{ op: .Gte; target: MkVer(lo.major, lo.minor, lo.patch, lo.pre) })
+	if i >= end {
+		return GluedToken{
+			found: false
+			hasBareOp: false
+			opCode: OP_NONE
+			valStart: i
+			valEnd: i
+			nextPos: i
 		}
-		if hi.hasMajor {
-			if hi.hasPatch {
-				comps.Push(Comparator{ op: .Lte; target: MkVer(hi.major, hi.minor, hi.patch, hi.pre) })
-			} else if hi.hasMinor {
-				if hi.minor < I64_MAX {
-					AddUpperBound(comps, hi.major, hi.minor + 1, 0)
-				} else if hi.major < I64_MAX {
-					AddUpperBound(comps, hi.major + 1, 0, 0)
-				}
-			} else if hi.major < I64_MAX {
-				AddUpperBound(comps, hi.major + 1, 0, 0)
+	}
+	let s0 = i
+	for i < end && !IsClauseSepByte(bs[i]) {
+		i += 1
+	}
+	let e0 = i
+	let bareOp = ClassifyBareOp(bs, s0, e0)
+	if bareOp != OP_NONE {
+		var j = e0
+		for j < end && IsClauseSepByte(bs[j]) {
+			j += 1
+		}
+		if j < end {
+			let s1 = j
+			for j < end && !IsClauseSepByte(bs[j]) {
+				j += 1
+			}
+			return GluedToken{
+				found: true
+				hasBareOp: true
+				opCode: bareOp
+				valStart: s1
+				valEnd: j
+				nextPos: j
 			}
 		}
+		return GluedToken{
+			found: true
+			hasBareOp: true
+			opCode: bareOp
+			valStart: e0
+			valEnd: e0
+			nextPos: e0
+		}
+	}
+	GluedToken{
+		found: true
+		hasBareOp: false
+		opCode: OP_NONE
+		valStart: s0
+		valEnd: e0
+		nextPos: e0
+	}
+}
+
+@Inline
+@NoGC
+fun IsHyphenTok(bs: Slice[U8], tok: GluedToken) -> Bool {
+	tok.found && !tok.hasBareOp && tok.valEnd - tok.valStart == 1 && bs[tok.valStart] == b'-'
+}
+
+fun PushPair(out: List[Comparator], pair: CompPair) {
+	if pair.count >= 1 {
+		out.Push(pair.c0)
+	}
+	if pair.count >= 2 {
+		out.Push(pair.c1)
+	}
+}
+
+fun ParseAndSetRange(raw: String, bs: Slice[U8], start: I64, end: I64) -> AndSet ! String {
+	let comps = List[Comparator].WithCapacity(4)
+	let t0 = NextGluedToken(bs, start, end)
+	if !t0.found {
+		return .Ok(AndSet{ anyAll: true; comps: comps })
+	}
+	let t1 = NextGluedToken(bs, t0.nextPos, end)
+	if !t1.found {
+		let pair = try BuildTokenComps(raw, bs, t0)
+		PushPair(comps, pair)
 		return .Ok(AndSet{ anyAll: comps.Len() == 0; comps: comps })
 	}
-	for tok in toks {
-		try AppendToken(comps, tok)
+	let t2 = NextGluedToken(bs, t1.nextPos, end)
+	if t2.found && IsHyphenTok(bs, t1) {
+		let t3 = NextGluedToken(bs, t2.nextPos, end)
+		if !t3.found {
+			let pair = try BuildHyphenPair(raw, bs, t0, t2)
+			PushPair(comps, pair)
+			return .Ok(AndSet{ anyAll: comps.Len() == 0; comps: comps })
+		}
+	}
+	PushPair(comps, try BuildTokenComps(raw, bs, t0))
+	PushPair(comps, try BuildTokenComps(raw, bs, t1))
+	var cur = t2
+	for cur.found {
+		PushPair(comps, try BuildTokenComps(raw, bs, cur))
+		cur = NextGluedToken(bs, cur.nextPos, end)
 	}
 	.Ok(AndSet{ anyAll: comps.Len() == 0; comps: comps })
 }
 
+@Inline
+@NoGC
 fun MatchComparator(v: Version, c: Comparator) -> Bool {
 	let cmp = Compare(v, c.target)
 	match c.op {
@@ -668,6 +1032,12 @@ fun MatchComparator(v: Version, c: Comparator) -> Bool {
 		.Lt => cmp < 0
 		.Lte => cmp <= 0
 	}
+}
+
+@Inline
+@NoGC
+fun AllowsPrerelease(v: Version, c: Comparator) -> Bool {
+	c.target.pre != "" && c.target.major == v.major && c.target.minor == v.minor && c.target.patch == v.patch
 }
 
 fun MatchAndSet(v: Version, set: AndSet) -> Bool {
@@ -685,8 +1055,7 @@ fun MatchAndSet(v: Version, set: AndSet) -> Bool {
 	if v.pre != "" {
 		var allowed = false
 		for c in set.comps {
-			if c.target.pre != "" && c.target.major == v.major && c.target.minor == v.minor &&
-					c.target.patch == v.patch {
+			if AllowsPrerelease(v, c) {
 				allowed = true
 				break
 			}
@@ -698,13 +1067,154 @@ fun MatchAndSet(v: Version, set: AndSet) -> Bool {
 	true
 }
 
+// Zero-allocation direct evaluator for a single AND clause; validates all tokens identically to `ParseAndSetRange`.
+fun EvalAndSetRange(v: Version, raw: String, bs: Slice[U8], start: I64, end: I64) -> Bool ! String {
+	let t0 = NextGluedToken(bs, start, end)
+	if !t0.found {
+		return .Ok(v.pre == "")
+	}
+	var hasComp = false
+	var allMatch = true
+	var preAllowed = v.pre == ""
+	let t1 = NextGluedToken(bs, t0.nextPos, end)
+	if !t1.found {
+		let pair = try BuildTokenComps(raw, bs, t0)
+		if pair.count >= 1 {
+			hasComp = true
+			if !MatchComparator(v, pair.c0) {
+				allMatch = false
+			}
+			if !preAllowed && AllowsPrerelease(v, pair.c0) {
+				preAllowed = true
+			}
+		}
+		if pair.count >= 2 {
+			if allMatch && !MatchComparator(v, pair.c1) {
+				allMatch = false
+			}
+			if !preAllowed && AllowsPrerelease(v, pair.c1) {
+				preAllowed = true
+			}
+		}
+		if !hasComp {
+			return .Ok(v.pre == "")
+		}
+		return .Ok(allMatch && preAllowed)
+	}
+	let t2 = NextGluedToken(bs, t1.nextPos, end)
+	if t2.found && IsHyphenTok(bs, t1) {
+		let t3 = NextGluedToken(bs, t2.nextPos, end)
+		if !t3.found {
+			let pair = try BuildHyphenPair(raw, bs, t0, t2)
+			if pair.count >= 1 {
+				hasComp = true
+				if !MatchComparator(v, pair.c0) {
+					allMatch = false
+				}
+				if !preAllowed && AllowsPrerelease(v, pair.c0) {
+					preAllowed = true
+				}
+			}
+			if pair.count >= 2 {
+				if allMatch && !MatchComparator(v, pair.c1) {
+					allMatch = false
+				}
+				if !preAllowed && AllowsPrerelease(v, pair.c1) {
+					preAllowed = true
+				}
+			}
+			if !hasComp {
+				return .Ok(v.pre == "")
+			}
+			return .Ok(allMatch && preAllowed)
+		}
+	}
+	let p0 = try BuildTokenComps(raw, bs, t0)
+	if p0.count >= 1 {
+		hasComp = true
+		if !MatchComparator(v, p0.c0) {
+			allMatch = false
+		}
+		if !preAllowed && AllowsPrerelease(v, p0.c0) {
+			preAllowed = true
+		}
+	}
+	if p0.count >= 2 {
+		if allMatch && !MatchComparator(v, p0.c1) {
+			allMatch = false
+		}
+		if !preAllowed && AllowsPrerelease(v, p0.c1) {
+			preAllowed = true
+		}
+	}
+	let p1 = try BuildTokenComps(raw, bs, t1)
+	if p1.count >= 1 {
+		hasComp = true
+		if allMatch && !MatchComparator(v, p1.c0) {
+			allMatch = false
+		}
+		if !preAllowed && AllowsPrerelease(v, p1.c0) {
+			preAllowed = true
+		}
+	}
+	if p1.count >= 2 {
+		if allMatch && !MatchComparator(v, p1.c1) {
+			allMatch = false
+		}
+		if !preAllowed && AllowsPrerelease(v, p1.c1) {
+			preAllowed = true
+		}
+	}
+	var cur = t2
+	for cur.found {
+		let pk = try BuildTokenComps(raw, bs, cur)
+		if pk.count >= 1 {
+			hasComp = true
+			if allMatch && !MatchComparator(v, pk.c0) {
+				allMatch = false
+			}
+			if !preAllowed && AllowsPrerelease(v, pk.c0) {
+				preAllowed = true
+			}
+		}
+		if pk.count >= 2 {
+			if allMatch && !MatchComparator(v, pk.c1) {
+				allMatch = false
+			}
+			if !preAllowed && AllowsPrerelease(v, pk.c1) {
+				preAllowed = true
+			}
+		}
+		cur = NextGluedToken(bs, cur.nextPos, end)
+	}
+	if !hasComp {
+		return .Ok(v.pre == "")
+	}
+	.Ok(allMatch && preAllowed)
+}
+
 /// Parses a compound SemVer range string into a reusable `Range`.
 pub fun ParseRange(spec: String) -> Range ! String {
-	let groups = spec.Split("||")
-	let sets = List[AndSet].New()
-	for g in groups {
-		let s = try ParseAndSet(g)
+	let bs = spec.Bytes()
+	let n = bs.Len()
+	let sets = List[AndSet].WithCapacity(2)
+	var groupStart: I64 = 0
+	for true {
+		var groupEnd = n
+		var j = groupStart
+		for j + 1 < n {
+			if bs[j] == b'|' && bs[j + 1] == b'|' {
+				groupEnd = j
+				break
+			}
+			j += 1
+		}
+		let s = try ParseAndSetRange(spec, bs, groupStart, groupEnd)
 		sets.Push(s)
+		if groupEnd == n {
+			break
+		}
+		groupStart = groupEnd + 2
 	}
 	.Ok(Range{ sets: sets })
 }
@@ -713,10 +1223,34 @@ pub fun ParseRange(spec: String) -> Range ! String {
 /// Supports `||`, space/comma-separated AND clauses, hyphen ranges (`1.2.3 - 2.3.4`),
 /// wildcards (`1.2.x`, `1.*`, `*`), `^`, `~`, `>=`, `<=`, `>`, `<`, `=`, and SemVer 2.0 prerelease rules.
 pub fun Satisfies(v: Version, constraint: String) -> Bool {
-	match ParseRange(constraint) {
-		.Ok(r) => r.Matches(v)
-		.Err(_) => false
+	let bs = constraint.Bytes()
+	let n = bs.Len()
+	var anyMatched = false
+	var groupStart: I64 = 0
+	for true {
+		var groupEnd = n
+		var j = groupStart
+		for j + 1 < n {
+			if bs[j] == b'|' && bs[j + 1] == b'|' {
+				groupEnd = j
+				break
+			}
+			j += 1
+		}
+		match EvalAndSetRange(v, constraint, bs, groupStart, groupEnd) {
+			.Ok(matched) => {
+				if matched {
+					anyMatched = true
+				}
+			}
+			.Err(_) => return false
+		}
+		if groupEnd == n {
+			break
+		}
+		groupStart = groupEnd + 2
 	}
+	anyMatched
 }
 
 def Range {
@@ -732,22 +1266,28 @@ def Range {
 }
 
 def Version {
-	/// Formats this version back to canonical SemVer string form.
-	pub fun ToString(self) -> String {
-		let sb = StringBuilder.New()
+	/// Appends this version in canonical SemVer string form (`major.minor.patch[-pre][+build]`) to `sb`.
+	pub fun FormatInto(self, sb: StringBuilder) {
+		sb.Reserve(16 + self.pre.Len() + self.build.Len())
 		sb.AppendI64(self.major)
-		sb.Append(".")
+		sb.AppendByte(b'.')
 		sb.AppendI64(self.minor)
-		sb.Append(".")
+		sb.AppendByte(b'.')
 		sb.AppendI64(self.patch)
 		if self.pre != "" {
-			sb.Append("-")
+			sb.AppendByte(b'-')
 			sb.Append(self.pre)
 		}
 		if self.build != "" {
-			sb.Append("+")
+			sb.AppendByte(b'+')
 			sb.Append(self.build)
 		}
+	}
+
+	/// Formats this version back to canonical SemVer string form.
+	pub fun ToString(self) -> String {
+		let sb = StringBuilder.WithCapacity(16 + self.pre.Len() + self.build.Len())
+		self.FormatInto(sb)
 		sb.Build()
 	}
 

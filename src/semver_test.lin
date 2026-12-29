@@ -272,3 +272,48 @@ fun TestSemverConcurrentRace(t: ^testing.Test) {
 		t.Assert(task.Join(), "concurrent semver worker failed")
 	}
 }
+
+@Test
+fun TestSemverFormatIntoAndSatisfiesParseRangeParity(t: ^testing.Test) {
+	// FormatInto parity & caller prefix preservation
+	let v = MustParse(t, "v1.2.3-rc.1+sha.abc")
+	let sb = StringBuilder.New()
+	sb.Append("ver=")
+	v.FormatInto(sb)
+	t.Equal(sb.Build(), "ver=" + v.ToString())
+
+	let vPlain = MustParse(t, "0.22.0")
+	let sb2 = StringBuilder.New()
+	vPlain.FormatInto(sb2)
+	t.Equal(sb2.Build(), "0.22.0")
+
+	// Satisfies must fail closed if ANY later OR group is malformed (parity with ParseRange)
+	t.Assert(!Satisfies(MustParse(t, "1.4.2"), "^1.0.0 || not-a-range"))
+	t.Assert(!Satisfies(MustParse(t, "1.4.2"), ">=1.0.0 || >="))
+	t.Assert(!Satisfies(MustParse(t, "1.4.2"), ">= 1.0.0 - 2.0.0"))
+	t.Assert(!Satisfies(MustParse(t, "1.4.2"), "1.0.0 - >= 2.0.0"))
+
+	// Differential parity matrix between Satisfies and ParseRange().Matches()
+	let versions = [
+		MustParse(t, "0.0.3"), MustParse(t, "0.2.5"), MustParse(t, "1.0.0-alpha.1"),
+		MustParse(t, "1.2.3-alpha.2"), MustParse(t, "1.4.2"), MustParse(t, "2.0.0-rc.1"),
+		MustParse(t, "2.3.4"), MustParse(t, "3.1.0"),
+	]
+	let specs = [
+		"", "*", "1.x", "1.4.x", "^0.0.3", "^0.2.0", "^1.0.0", "~1.4.0", ">=1.2.0 <2.0.0",
+		">= 1.2.0, < 2.0.0", "1.2.3 - 2.3.4", "1.2 - 2.3", ">=1.2.3-alpha.1 <2.0.0",
+		"^1.2.0 || >=3.0.0 <4.0.0", "=1.4.2 || 2.3.4", "1.2.3-alpha.1 - 2.0.0-rc.2",
+	]
+	for spec in specs {
+		let compiled = match ParseRange(spec) {
+			.Ok(r) => r
+			.Err(e) => {
+				t.Fail("ParseRange failed on valid spec '" + spec + "': " + e)
+				continue
+			}
+		}
+		for ver in versions {
+			t.Equal(Satisfies(ver, spec), compiled.Matches(ver), "parity for " + ver.ToString() + " vs " + spec)
+		}
+	}
+}

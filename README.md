@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Zero-dependency pure-Lin [SemVer 2.0.0](https://semver.org/) parser, comparator, and compound version range matcher for the [Lin](https://github.com/linlang-dev/lin) programming language (`>=0.22.0`).
+Zero-dependency pure-Lin [SemVer 2.0.0](https://semver.org/) parser, comparator, and compound version range matcher for the [Lin](https://github.com/linlang-dev/lin) programming language (`>=0.20.0`).
 
 ## Features
 
@@ -23,7 +23,7 @@ Add `lin-community/semver` to your `lin.toml`:
 
 ```toml
 [dependencies]
-"lin-community/semver" = "0.1.3"
+"lin-community/semver" = "0.1.5"
 ```
 
 ```bash
@@ -57,8 +57,24 @@ pub fun Main() -> I64 {
 
 - **Types**: `Version { major, minor, patch, pre, build }`, `Range`
 - **Functions**: `Parse(raw) -> Version ! String`, `Compare(a, b) -> I64`, `ParseRange(spec) -> Range ! String`, `Satisfies(v, constraint) -> Bool`
-- **`Version` Methods**: `ToString()`, `Equals(other)`
+- **`Version` Methods**: `ToString()`, `FormatInto(sb)`, `Equals(other)`
 - **`Range` Methods**: `Matches(v) -> Bool`
+
+## Benchmarks
+
+Measured with official `Lin 0.22.0-rc.1` on `aarch64-macos` (`0 unsafe`, pure Lin):
+
+```bash
+lin bench --opt speed --samples 5 --time 200ms .
+```
+
+| Benchmark | Median (`0.1.4` -> `0.1.5`) | ± | B/op | allocs/op |
+|---|---:|---:|---:|---:|
+| `BenchSemverParse` | 403.0 ns -> **114.1 ns** (3.53x) | 0.5% | 0 B | 0 (was 2) |
+| `BenchSemverCompare` | 684.7 ns -> **63.1 ns** (10.85x) | 0.8% | 0 B | 0 (was 4) |
+| `BenchSemverSatisfies` | 2.0 µs -> **289.0 ns** (6.92x) | 0.3% | 0 B | 0 (was 12) |
+| `BenchSemverRangeMatches` | **30.8 ns** | 0.4% | 0 B | 0 |
+| `BenchSemverFormatInto` | **118.8 ns** | 0.4% | 0 B | 0 |
 
 ## License
 

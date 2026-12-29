@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-面向 [Lin](https://github.com/linlang-dev/lin) 编程语言（`>=0.22.0`）的零依赖纯 Lin [SemVer 2.0.0](https://semver.org/) 解析、比较与复合版本范围匹配库。
+面向 [Lin](https://github.com/linlang-dev/lin) 编程语言（`>=0.20.0`）的零依赖纯 Lin [SemVer 2.0.0](https://semver.org/) 解析、比较与复合版本范围匹配库。
 
 ## 核心特性
 
@@ -23,7 +23,7 @@
 
 ```toml
 [dependencies]
-"lin-community/semver" = "0.1.3"
+"lin-community/semver" = "0.1.5"
 ```
 
 ```bash
@@ -57,8 +57,24 @@ pub fun Main() -> I64 {
 
 - **类型**：`Version { major, minor, patch, pre, build }`、`Range`
 - **函数**：`Parse(raw) -> Version ! String`、`Compare(a, b) -> I64`、`ParseRange(spec) -> Range ! String`、`Satisfies(v, constraint) -> Bool`
-- **`Version` 方法**：`ToString()`、`Equals(other)`
+- **`Version` 方法**：`ToString()`、`FormatInto(sb)`、`Equals(other)`
 - **`Range` 方法**：`Matches(v) -> Bool`
+
+## 性能基线
+
+在官方 `Lin 0.22.0-rc.1`（`aarch64-macos`，`0 unsafe` 纯 Lin）下实测：
+
+```bash
+lin bench --opt speed --samples 5 --time 200ms .
+```
+
+| 基准 | 中位数（`0.1.4` -> `0.1.5`） | ± | B/op | allocs/op |
+|---|---:|---:|---:|---:|
+| `BenchSemverParse` | 403.0 ns -> **114.1 ns** (3.53x) | 0.5% | 0 B | 0 (原 2) |
+| `BenchSemverCompare` | 684.7 ns -> **63.1 ns** (10.85x) | 0.8% | 0 B | 0 (原 4) |
+| `BenchSemverSatisfies` | 2.0 µs -> **289.0 ns** (6.92x) | 0.3% | 0 B | 0 (原 12) |
+| `BenchSemverRangeMatches` | **30.8 ns** | 0.4% | 0 B | 0 |
+| `BenchSemverFormatInto` | **118.8 ns** | 0.4% | 0 B | 0 |
 
 ## 许可证
 
