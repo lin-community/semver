@@ -35,42 +35,98 @@ fun TestSemverParseAndCompare(t: ^testing.Test) {
 	t.Equal(Compare(pre2, rel), -1)
 	t.Equal(Compare(rel, MustParse(t, "1.0.0+meta")), 0)
 
-	let bad = match Parse("01.2.3") {
-		.Err(_) => true
-		.Ok(_) => false
-	}
-	t.Assert(bad, "leading zero must fail")
+	// Huge numeric prerelease identifiers compare cleanly without I64 overflow
+	let big1 = MustParse(t, "1.0.0-99999999999999999999")
+	let big2 = MustParse(t, "1.0.0-100000000000000000000")
+	t.Equal(Compare(big1, big2), -1)
 
-	let overflow = match Parse("99999999999999999999999.0.0") {
-		.Err(_) => true
-		.Ok(_) => false
+	for badCase in [
+		"01.2.3", "99999999999999999999999.0.0", "1.0.0-", "1.0.0+", "1.0.0-a..b", "1.0.0-01",
+		"1.2.3abc",
+	] {
+		let bad = match Parse(badCase) {
+			.Err(_) => true
+			.Ok(_) => false
+		}
+		t.Assert(bad, "expected Parse failure for: " + badCase)
 	}
-	t.Assert(overflow, "I64 overflow in major component must fail")
-
-	let emptyPre = match Parse("1.0.0-") {
-		.Err(_) => true
-		.Ok(_) => false
-	}
-	t.Assert(emptyPre, "empty pre-release must fail")
-
-	let emptyBuild = match Parse("1.0.0+") {
-		.Err(_) => true
-		.Ok(_) => false
-	}
-	t.Assert(emptyBuild, "empty build metadata must fail")
 }
 
 @Test
-fun TestSemverConstraints(t: ^testing.Test) {
+fun TestSemverBasicAndCompoundConstraints(t: ^testing.Test) {
 	let v = MustParse(t, "1.4.2")
 	t.Assert(Satisfies(v, "^1.2.0"), "^1.2.0 should match 1.4.2")
 	t.Assert(!Satisfies(v, "^2.0.0"), "^2.0.0 should reject 1.4.2")
 	t.Assert(Satisfies(v, "~1.4.0"), "~1.4.0 should match 1.4.2")
 	t.Assert(!Satisfies(v, "~1.3.0"), "~1.3.0 should reject 1.4.2")
-	t.Assert(Satisfies(v, ">=1.0.0, <2.0.0"), "compound range should match")
-	t.Assert(!Satisfies(v, ">=1.5.0, <2.0.0"), "compound range should reject")
+	t.Assert(Satisfies(v, ">=1.0.0, <2.0.0"), "comma-separated AND should match")
+	t.Assert(!Satisfies(v, ">=1.5.0, <2.0.0"), "comma-separated AND should reject")
+	t.Assert(Satisfies(v, ">=1.2.0 <2.0.0"), "space-separated AND should match")
+	t.Assert(Satisfies(v, ">= 1.2.0 < 2.0.0"), "operator-spaced AND should match")
+	t.Assert(!Satisfies(v, ">=1.2.0 <1.4.2"), "strict upper bound should reject")
 
-	let z = MustParse(t, "0.6.1")
-	t.Assert(Satisfies(z, "^0.6.0"), "^0.6.0 should match 0.6.1")
-	t.Assert(!Satisfies(z, "^0.5.0"), "^0.5.0 should reject 0.6.1")
+	// OR groups (`||`)
+	t.Assert(Satisfies(MustParse(t, "1.2.0"), "^1.0.0 || ^2.0.0"), "OR first branch")
+	t.Assert(Satisfies(MustParse(t, "2.5.0"), "^1.0.0 || ^2.0.0"), "OR second branch")
+	t.Assert(!Satisfies(MustParse(t, "3.0.0"), "^1.0.0 || ^2.0.0"), "OR none")
+	t.Assert(Satisfies(MustParse(t, "2.0.0"), ">=1.0.0 <1.5.0 || =2.0.0"), "complex OR")
+
+	// Caret & tilde on 0.x and partials
+	t.Assert(Satisfies(MustParse(t, "0.6.1"), "^0.6.0"), "^0.6.0 matches 0.6.1")
+	t.Assert(!Satisfies(MustParse(t, "0.6.1"), "^0.5.0"), "^0.5.0 rejects 0.6.1")
+	t.Assert(Satisfies(MustParse(t, "0.0.3"), "^0.0.3"), "^0.0.3 matches 0.0.3")
+	t.Assert(!Satisfies(MustParse(t, "0.0.4"), "^0.0.3"), "^0.0.3 rejects 0.0.4")
+	t.Assert(Satisfies(MustParse(t, "0.0.9"), "^0.0"), "^0.0 matches 0.0.9")
+	t.Assert(!Satisfies(MustParse(t, "0.1.0"), "^0.0"), "^0.0 rejects 0.1.0")
+	t.Assert(Satisfies(MustParse(t, "1.9.9"), "^1"), "^1 matches 1.9.9")
+	t.Assert(Satisfies(MustParse(t, "1.9.9"), "~1"), "~1 matches 1.9.9")
+	t.Assert(!Satisfies(MustParse(t, "2.0.0"), "~1"), "~1 rejects 2.0.0")
+	t.Assert(Satisfies(MustParse(t, "1.2.9"), "~1.2"), "~1.2 matches 1.2.9")
+	t.Assert(!Satisfies(MustParse(t, "1.3.0"), "~1.2"), "~1.2 rejects 1.3.0")
+}
+
+@Test
+fun TestSemverHyphenWildcardAndPrerelease(t: ^testing.Test) {
+	// Hyphen ranges
+	t.Assert(Satisfies(MustParse(t, "1.2.3"), "1.2.3 - 2.3.4"), "hyphen lower inclusive")
+	t.Assert(Satisfies(MustParse(t, "2.0.0"), "1.2.3 - 2.3.4"), "hyphen middle")
+	t.Assert(Satisfies(MustParse(t, "2.3.4"), "1.2.3 - 2.3.4"), "hyphen upper inclusive")
+	t.Assert(!Satisfies(MustParse(t, "1.2.2"), "1.2.3 - 2.3.4"), "hyphen below")
+	t.Assert(!Satisfies(MustParse(t, "2.3.5"), "1.2.3 - 2.3.4"), "hyphen above")
+	t.Assert(Satisfies(MustParse(t, "2.3.9"), "1.2 - 2.3"), "hyphen partial upper includes patch")
+	t.Assert(!Satisfies(MustParse(t, "2.4.0"), "1.2 - 2.3"), "hyphen partial upper excludes next minor")
+	t.Assert(Satisfies(MustParse(t, "2.9.9"), "1 - 2"), "hyphen major range includes 2.x.x")
+	t.Assert(!Satisfies(MustParse(t, "3.0.0"), "1 - 2"), "hyphen major range excludes 3.0.0")
+
+	// Wildcards / X-ranges
+	t.Assert(Satisfies(MustParse(t, "1.2.0"), "1.2.x"), "1.2.x matches 1.2.0")
+	t.Assert(Satisfies(MustParse(t, "1.2.99"), "1.2.x"), "1.2.x matches 1.2.99")
+	t.Assert(!Satisfies(MustParse(t, "1.3.0"), "1.2.x"), "1.2.x rejects 1.3.0")
+	t.Assert(Satisfies(MustParse(t, "1.9.0"), "1.*"), "1.* matches 1.9.0")
+	t.Assert(!Satisfies(MustParse(t, "2.0.0"), "1.*"), "1.* rejects 2.0.0")
+	t.Assert(Satisfies(MustParse(t, "9.9.9"), "*"), "* matches release")
+	t.Assert(Satisfies(MustParse(t, "1.2.4"), "1.2"), "partial 1.2 acts as 1.2.x")
+	t.Assert(Satisfies(MustParse(t, "1.5.0"), "1"), "partial 1 acts as 1.x.x")
+
+	// SemVer 2.0 prerelease matching rules
+	t.Assert(Satisfies(MustParse(t, "1.2.3-alpha.3"), ">=1.2.3-alpha.1 <2.0.0"), "same-tuple pre matches")
+	t.Assert(!Satisfies(MustParse(t, "1.2.3-alpha.0"), ">=1.2.3-alpha.1 <2.0.0"), "lower pre rejected")
+	t.Assert(!Satisfies(MustParse(t, "1.2.3-alpha.1"), ">=1.2.0 <2.0.0"), "pre excluded when no pre comparator")
+	t.Assert(!Satisfies(MustParse(t, "2.0.0-alpha.1"), ">=1.2.3-alpha.1 <2.0.0"), "different-tuple pre rejected")
+	t.Assert(!Satisfies(MustParse(t, "1.2.4-alpha.1"), ">=1.2.3-alpha.1 <2.0.0"), "higher-tuple pre rejected")
+	t.Assert(!Satisfies(MustParse(t, "1.0.0-alpha.1"), "*"), "pre rejected by plain wildcard")
+	t.Assert(!Satisfies(MustParse(t, "2.0.0-alpha.1"), "^1.0.0"), "pre of next major excluded by caret")
+
+	// Reusable ParseRange & invalid syntax rejection
+	let compiled = match ParseRange("^1.2.0 || >=3.0.0 <4.0.0") {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Assert(false, e)
+			return
+		}
+	}
+	t.Assert(compiled.Matches(MustParse(t, "1.9.0")), "compiled range matches 1.9.0")
+	t.Assert(compiled.Matches(MustParse(t, "3.1.0")), "compiled range matches 3.1.0")
+	t.Assert(!compiled.Matches(MustParse(t, "2.1.0")), "compiled range rejects 2.1.0")
+	t.Assert(!Satisfies(MustParse(t, "1.0.0"), "not-a-range"), "invalid range returns false")
 }
