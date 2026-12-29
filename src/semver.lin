@@ -253,7 +253,7 @@ fun MkVer(maj: I64, min: I64, pat: I64, pre: String) -> Version {
 }
 
 fun IsWildcardToken(s: String) -> Bool {
-	s == "*" || s == "x" || s == "X" || s == ""
+	s == "*" || s == "x" || s == "X"
 }
 
 // A parsed full or partial version (`1`, `1.2`, `1.2.x`, `1.2.3-alpha.1`, `*`).
@@ -301,9 +301,18 @@ fun ParsePartial(raw: String) -> PartialVer ! String {
 		return .Err("semver: invalid partial version")
 	}
 	let p0 = parts[0]
+	if p0 == "" {
+		return .Err("semver: empty major version")
+	}
 	if IsWildcardToken(p0) {
 		if pre != "" {
 			return .Err("semver: wildcard cannot have pre-release")
+		}
+		if parts.Len() >= 2 && !IsWildcardToken(parts[1]) {
+			return .Err("semver: invalid minor after wildcard major")
+		}
+		if parts.Len() == 3 && !IsWildcardToken(parts[2]) {
+			return .Err("semver: invalid patch after wildcard major")
 		}
 		return .Ok(PartialVer{
 			hasMajor: false
@@ -328,7 +337,16 @@ fun ParsePartial(raw: String) -> PartialVer ! String {
 		})
 	}
 	let p1 = parts[1]
+	if p1 == "" {
+		return .Err("semver: empty minor version")
+	}
 	if IsWildcardToken(p1) {
+		if pre != "" {
+			return .Err("semver: wildcard cannot have pre-release")
+		}
+		if parts.Len() == 3 && !IsWildcardToken(parts[2]) {
+			return .Err("semver: invalid patch after wildcard minor")
+		}
 		return .Ok(PartialVer{
 			hasMajor: true
 			hasMinor: false
@@ -352,7 +370,13 @@ fun ParsePartial(raw: String) -> PartialVer ! String {
 		})
 	}
 	let p2 = parts[2]
+	if p2 == "" {
+		return .Err("semver: empty patch version")
+	}
 	if IsWildcardToken(p2) {
+		if pre != "" {
+			return .Err("semver: wildcard cannot have pre-release")
+		}
 		return .Ok(PartialVer{
 			hasMajor: true
 			hasMinor: true
@@ -397,6 +421,8 @@ fun AppendCaret(out: List[Comparator], p: PartialVer) {
 	if p.minor > 0 {
 		if p.minor < I64_MAX {
 			AddUpperBound(out, 0, p.minor + 1, 0)
+		} else {
+			AddUpperBound(out, 1, 0, 0)
 		}
 		return
 	}
@@ -406,6 +432,8 @@ fun AppendCaret(out: List[Comparator], p: PartialVer) {
 	}
 	if p.patch < I64_MAX {
 		AddUpperBound(out, 0, 0, p.patch + 1)
+	} else {
+		AddUpperBound(out, 0, 1, 0)
 	}
 }
 
@@ -422,6 +450,8 @@ fun AppendTilde(out: List[Comparator], p: PartialVer) {
 	}
 	if p.minor < I64_MAX {
 		AddUpperBound(out, p.major, p.minor + 1, 0)
+	} else if p.major < I64_MAX {
+		AddUpperBound(out, p.major + 1, 0, 0)
 	}
 }
 
@@ -438,6 +468,8 @@ fun AppendXRange(out: List[Comparator], p: PartialVer) {
 	}
 	if p.minor < I64_MAX {
 		AddUpperBound(out, p.major, p.minor + 1, 0)
+	} else if p.major < I64_MAX {
+		AddUpperBound(out, p.major + 1, 0, 0)
 	}
 }
 
@@ -446,7 +478,11 @@ fun AppendToken(out: List[Comparator], tok: String) -> Unit ! String {
 		return .Ok(.())
 	}
 	if tok.StartsWith(">=") {
-		let p = try ParsePartial(tok.Slice(2, tok.Len()))
+		let rest = tok.Slice(2, tok.Len())
+		if TrimWs(rest).Len() == 0 {
+			return .Err("semver: '>=' requires a version operand")
+		}
+		let p = try ParsePartial(rest)
 		if !p.hasMajor {
 			return .Ok(.())
 		}
@@ -454,7 +490,11 @@ fun AppendToken(out: List[Comparator], tok: String) -> Unit ! String {
 		return .Ok(.())
 	}
 	if tok.StartsWith("<=") {
-		let p = try ParsePartial(tok.Slice(2, tok.Len()))
+		let rest = tok.Slice(2, tok.Len())
+		if TrimWs(rest).Len() == 0 {
+			return .Err("semver: '<=' requires a version operand")
+		}
+		let p = try ParsePartial(rest)
 		if !p.hasMajor {
 			return .Ok(.())
 		}
@@ -463,6 +503,8 @@ fun AppendToken(out: List[Comparator], tok: String) -> Unit ! String {
 		} else if p.hasMinor {
 			if p.minor < I64_MAX {
 				AddUpperBound(out, p.major, p.minor + 1, 0)
+			} else if p.major < I64_MAX {
+				AddUpperBound(out, p.major + 1, 0, 0)
 			}
 		} else if p.major < I64_MAX {
 			AddUpperBound(out, p.major + 1, 0, 0)
@@ -470,7 +512,11 @@ fun AppendToken(out: List[Comparator], tok: String) -> Unit ! String {
 		return .Ok(.())
 	}
 	if tok.StartsWith(">") {
-		let p = try ParsePartial(tok.Slice(1, tok.Len()))
+		let rest = tok.Slice(1, tok.Len())
+		if TrimWs(rest).Len() == 0 {
+			return .Err("semver: '>' requires a version operand")
+		}
+		let p = try ParsePartial(rest)
 		if !p.hasMajor {
 			return .Err("semver: '>' requires a numeric version")
 		}
@@ -479,14 +525,24 @@ fun AppendToken(out: List[Comparator], tok: String) -> Unit ! String {
 		} else if p.hasMinor {
 			if p.minor < I64_MAX {
 				out.Push(Comparator{ op: .Gte; target: MkVer(p.major, p.minor + 1, 0, "") })
+			} else if p.major < I64_MAX {
+				out.Push(Comparator{ op: .Gte; target: MkVer(p.major + 1, 0, 0, "") })
+			} else {
+				out.Push(Comparator{ op: .Gt; target: MkVer(I64_MAX, I64_MAX, I64_MAX, "") })
 			}
 		} else if p.major < I64_MAX {
 			out.Push(Comparator{ op: .Gte; target: MkVer(p.major + 1, 0, 0, "") })
+		} else {
+			out.Push(Comparator{ op: .Gt; target: MkVer(I64_MAX, I64_MAX, I64_MAX, "") })
 		}
 		return .Ok(.())
 	}
 	if tok.StartsWith("<") {
-		let p = try ParsePartial(tok.Slice(1, tok.Len()))
+		let rest = tok.Slice(1, tok.Len())
+		if TrimWs(rest).Len() == 0 {
+			return .Err("semver: '<' requires a version operand")
+		}
+		let p = try ParsePartial(rest)
 		if !p.hasMajor {
 			return .Err("semver: '<' requires a numeric version")
 		}
@@ -495,18 +551,29 @@ fun AppendToken(out: List[Comparator], tok: String) -> Unit ! String {
 		return .Ok(.())
 	}
 	if tok.StartsWith("^") {
-		let p = try ParsePartial(tok.Slice(1, tok.Len()))
+		let rest = tok.Slice(1, tok.Len())
+		if TrimWs(rest).Len() == 0 {
+			return .Err("semver: '^' requires a version operand")
+		}
+		let p = try ParsePartial(rest)
 		AppendCaret(out, p)
 		return .Ok(.())
 	}
 	if tok.StartsWith("~") {
-		let p = try ParsePartial(tok.Slice(1, tok.Len()))
+		let rest = tok.Slice(1, tok.Len())
+		if TrimWs(rest).Len() == 0 {
+			return .Err("semver: '~' requires a version operand")
+		}
+		let p = try ParsePartial(rest)
 		AppendTilde(out, p)
 		return .Ok(.())
 	}
 	var raw = tok
 	if raw.StartsWith("=") {
 		raw = raw.Slice(1, raw.Len())
+		if TrimWs(raw).Len() == 0 {
+			return .Err("semver: '=' requires a version operand")
+		}
 	}
 	let p = try ParsePartial(raw)
 	if !p.hasMajor {
@@ -577,6 +644,8 @@ fun ParseAndSet(clause: String) -> AndSet ! String {
 			} else if hi.hasMinor {
 				if hi.minor < I64_MAX {
 					AddUpperBound(comps, hi.major, hi.minor + 1, 0)
+				} else if hi.major < I64_MAX {
+					AddUpperBound(comps, hi.major + 1, 0, 0)
 				}
 			} else if hi.major < I64_MAX {
 				AddUpperBound(comps, hi.major + 1, 0, 0)
