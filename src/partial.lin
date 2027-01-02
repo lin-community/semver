@@ -1,0 +1,313 @@
+//! Partial SemVer version parsing and caret/tilde/wildcard comparator builders.
+
+enum CompOp {
+	Eq
+	Gt
+	Gte
+	Lt
+	Lte
+}
+
+struct Comparator {
+	op: CompOp
+	target: Version
+}
+
+struct CompPair {
+	count: I64
+	c0: Comparator
+	c1: Comparator
+}
+
+// A parsed full or partial version (`1`, `1.2`, `1.2.x`, `1.2.3-alpha.1`, `*`).
+struct PartialVer {
+	hasMajor: Bool
+	hasMinor: Bool
+	hasPatch: Bool
+	major: I64
+	minor: I64
+	patch: I64
+	pre: String
+}
+
+@Inline
+fun EmptyComp() -> Comparator {
+	Comparator{ op: .Eq; target: MkVer(0, 0, 0, "") }
+}
+
+@Inline
+@NoGC
+fun IsWildcardRange(bs: Slice[U8], start: I64, end: I64) -> Bool {
+	if end - start != 1 {
+		return false
+	}
+	let b = bs[start]
+	b == b'*' || b == b'x' || b == b'X'
+}
+
+@Inline
+@NoGC
+fun IsLatestRange(bs: Slice[U8], start: I64, end: I64) -> Bool {
+	end - start == 6 && bs[start] == b'l' && bs[start + 1] == b'a' && bs[start + 2] == b't' &&
+		bs[start + 3] == b'e' && bs[start + 4] == b's' && bs[start + 5] == b't'
+}
+
+fun ParsePartialRange(raw: String, bs: Slice[U8], start: I64, end: I64) -> PartialVer ! String {
+	var a = TrimWsStart(bs, start, end)
+	var b = TrimWsEnd(bs, a, end)
+	if a < b && (bs[a] == b'v' || bs[a] == b'V') {
+		a += 1
+	}
+	if IsWildcardRange(bs, a, b) || IsLatestRange(bs, a, b) {
+		return .Ok(PartialVer{
+			hasMajor: false
+			hasMinor: false
+			hasPatch: false
+			major: 0
+			minor: 0
+			patch: 0
+			pre: ""
+		})
+	}
+	let plusIdx = FindByteRange(bs, b'+', a, b)
+	if plusIdx >= 0 {
+		try ValidateDotIdentsRange(bs, plusIdx + 1, b, "build metadata", false)
+		b = plusIdx
+	}
+	var pre = ""
+	let dashIdx = FindByteRange(bs, b'-', a, b)
+	if dashIdx >= 0 {
+		try ValidateDotIdentsRange(bs, dashIdx + 1, b, "pre-release", true)
+		pre = raw.Slice(dashIdx + 1, b)
+		b = dashIdx
+	}
+	if a >= b {
+		return .Err("semver: empty major version")
+	}
+	let d1 = FindByteRange(bs, b'.', a, b)
+	if d1 < 0 {
+		if IsWildcardRange(bs, a, b) {
+			if pre != "" {
+				return .Err("semver: wildcard cannot have pre-release")
+			}
+			return .Ok(PartialVer{
+				hasMajor: false
+				hasMinor: false
+				hasPatch: false
+				major: 0
+				minor: 0
+				patch: 0
+				pre: ""
+			})
+		}
+		let maj = try ParseNonNegIntRange(bs, a, b)
+		return .Ok(PartialVer{
+			hasMajor: true
+			hasMinor: false
+			hasPatch: false
+			major: maj
+			minor: 0
+			patch: 0
+			pre: pre
+		})
+	}
+	if d1 == a {
+		return .Err("semver: empty major version")
+	}
+	let d2 = FindByteRange(bs, b'.', d1 + 1, b)
+	if d2 >= 0 && FindByteRange(bs, b'.', d2 + 1, b) >= 0 {
+		return .Err("semver: invalid partial version")
+	}
+	let p1Start = d1 + 1
+	let p1End = if d2 >= 0 { d2 } else { b }
+	if IsWildcardRange(bs, a, d1) {
+		if pre != "" {
+			return .Err("semver: wildcard cannot have pre-release")
+		}
+		if !IsWildcardRange(bs, p1Start, p1End) {
+			return .Err("semver: invalid minor after wildcard major")
+		}
+		if d2 >= 0 && !IsWildcardRange(bs, d2 + 1, b) {
+			return .Err("semver: invalid patch after wildcard major")
+		}
+		return .Ok(PartialVer{
+			hasMajor: false
+			hasMinor: false
+			hasPatch: false
+			major: 0
+			minor: 0
+			patch: 0
+			pre: ""
+		})
+	}
+	let maj = try ParseNonNegIntRange(bs, a, d1)
+	if p1Start >= p1End {
+		return .Err("semver: empty minor version")
+	}
+	if IsWildcardRange(bs, p1Start, p1End) {
+		if pre != "" {
+			return .Err("semver: wildcard cannot have pre-release")
+		}
+		if d2 >= 0 && !IsWildcardRange(bs, d2 + 1, b) {
+			return .Err("semver: invalid patch after wildcard minor")
+		}
+		return .Ok(PartialVer{
+			hasMajor: true
+			hasMinor: false
+			hasPatch: false
+			major: maj
+			minor: 0
+			patch: 0
+			pre: ""
+		})
+	}
+	let min = try ParseNonNegIntRange(bs, p1Start, p1End)
+	if d2 < 0 {
+		return .Ok(PartialVer{
+			hasMajor: true
+			hasMinor: true
+			hasPatch: false
+			major: maj
+			minor: min
+			patch: 0
+			pre: pre
+		})
+	}
+	let p2Start = d2 + 1
+	if p2Start >= b {
+		return .Err("semver: empty patch version")
+	}
+	if IsWildcardRange(bs, p2Start, b) {
+		if pre != "" {
+			return .Err("semver: wildcard cannot have pre-release")
+		}
+		return .Ok(PartialVer{
+			hasMajor: true
+			hasMinor: true
+			hasPatch: false
+			major: maj
+			minor: min
+			patch: 0
+			pre: ""
+		})
+	}
+	let pat = try ParseNonNegIntRange(bs, p2Start, b)
+	.Ok(PartialVer{
+		hasMajor: true
+		hasMinor: true
+		hasPatch: true
+		major: maj
+		minor: min
+		patch: pat
+		pre: pre
+	})
+}
+
+fun MakeCaretPair(p: PartialVer) -> CompPair {
+	if !p.hasMajor {
+		return CompPair{ count: 0; c0: EmptyComp(); c1: EmptyComp() }
+	}
+	let lo = Comparator{ op: .Gte; target: MkVer(p.major, p.minor, p.patch, p.pre) }
+	if p.major > 0 {
+		if p.major < I64_MAX {
+			return CompPair{
+				count: 2
+				c0: lo
+				c1: Comparator{ op: .Lt; target: MkVer(p.major + 1, 0, 0, "0") }
+			}
+		}
+		return CompPair{ count: 1; c0: lo; c1: EmptyComp() }
+	}
+	if !p.hasMinor {
+		return CompPair{
+			count: 2
+			c0: lo
+			c1: Comparator{ op: .Lt; target: MkVer(1, 0, 0, "0") }
+		}
+	}
+	if p.minor > 0 {
+		let hi = if p.minor < I64_MAX {
+			Comparator{ op: .Lt; target: MkVer(0, p.minor + 1, 0, "0") }
+		} else {
+			Comparator{ op: .Lt; target: MkVer(1, 0, 0, "0") }
+		}
+		return CompPair{ count: 2; c0: lo; c1: hi }
+	}
+	if !p.hasPatch {
+		return CompPair{
+			count: 2
+			c0: lo
+			c1: Comparator{ op: .Lt; target: MkVer(0, 1, 0, "0") }
+		}
+	}
+	let hi = if p.patch < I64_MAX {
+		Comparator{ op: .Lt; target: MkVer(0, 0, p.patch + 1, "0") }
+	} else {
+		Comparator{ op: .Lt; target: MkVer(0, 1, 0, "0") }
+	}
+	CompPair{ count: 2; c0: lo; c1: hi }
+}
+
+fun MakeTildePair(p: PartialVer) -> CompPair {
+	if !p.hasMajor {
+		return CompPair{ count: 0; c0: EmptyComp(); c1: EmptyComp() }
+	}
+	let lo = Comparator{ op: .Gte; target: MkVer(p.major, p.minor, p.patch, p.pre) }
+	if !p.hasMinor {
+		if p.major < I64_MAX {
+			return CompPair{
+				count: 2
+				c0: lo
+				c1: Comparator{ op: .Lt; target: MkVer(p.major + 1, 0, 0, "0") }
+			}
+		}
+		return CompPair{ count: 1; c0: lo; c1: EmptyComp() }
+	}
+	if p.minor < I64_MAX {
+		return CompPair{
+			count: 2
+			c0: lo
+			c1: Comparator{ op: .Lt; target: MkVer(p.major, p.minor + 1, 0, "0") }
+		}
+	}
+	if p.major < I64_MAX {
+		return CompPair{
+			count: 2
+			c0: lo
+			c1: Comparator{ op: .Lt; target: MkVer(p.major + 1, 0, 0, "0") }
+		}
+	}
+	CompPair{ count: 1; c0: lo; c1: EmptyComp() }
+}
+
+fun MakeXRangePair(p: PartialVer) -> CompPair {
+	if !p.hasMajor {
+		return CompPair{ count: 0; c0: EmptyComp(); c1: EmptyComp() }
+	}
+	let lo = Comparator{ op: .Gte; target: MkVer(p.major, p.minor, p.patch, "") }
+	if !p.hasMinor {
+		if p.major < I64_MAX {
+			return CompPair{
+				count: 2
+				c0: lo
+				c1: Comparator{ op: .Lt; target: MkVer(p.major + 1, 0, 0, "0") }
+			}
+		}
+		return CompPair{ count: 1; c0: lo; c1: EmptyComp() }
+	}
+	if p.minor < I64_MAX {
+		return CompPair{
+			count: 2
+			c0: lo
+			c1: Comparator{ op: .Lt; target: MkVer(p.major, p.minor + 1, 0, "0") }
+		}
+	}
+	if p.major < I64_MAX {
+		return CompPair{
+			count: 2
+			c0: lo
+			c1: Comparator{ op: .Lt; target: MkVer(p.major + 1, 0, 0, "0") }
+		}
+	}
+	CompPair{ count: 1; c0: lo; c1: EmptyComp() }
+}

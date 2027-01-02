@@ -1,0 +1,241 @@
+//! Compiled and zero-allocation SemVer compound range matching.
+
+struct AndSet {
+	anyAll: Bool
+	comps: List[Comparator]
+}
+
+/// A compiled SemVer version range supporting `||` OR groups, space/comma-separated
+/// AND clauses, hyphen ranges (`1.2.3 - 2.3.4`), wildcards (`1.2.x`, `1.*`, `*`),
+/// `^`, `~`, `>=`, `<=`, `>`, `<`, `=`, and SemVer 2.0 prerelease matching rules.
+pub struct Range {
+	sets: List[AndSet]
+}
+
+struct EvalState {
+	hasComp: Bool
+	allMatch: Bool
+	preAllowed: Bool
+}
+
+fun PushPair(out: List[Comparator], pair: CompPair) {
+	if pair.count >= 1 {
+		out.Push(pair.c0)
+	}
+	if pair.count >= 2 {
+		out.Push(pair.c1)
+	}
+}
+
+fun ParseAndSetRange(raw: String, bs: Slice[U8], start: I64, end: I64) -> AndSet ! String {
+	let comps = List[Comparator].WithCapacity(4)
+	let t0 = NextGluedToken(bs, start, end)
+	if !t0.found {
+		return .Ok(AndSet{ anyAll: true; comps: comps })
+	}
+	let t1 = NextGluedToken(bs, t0.nextPos, end)
+	if !t1.found {
+		let pair = try BuildTokenComps(raw, bs, t0)
+		PushPair(comps, pair)
+		return .Ok(AndSet{ anyAll: comps.Len() == 0; comps: comps })
+	}
+	let t2 = NextGluedToken(bs, t1.nextPos, end)
+	if t2.found && IsHyphenTok(bs, t1) {
+		let t3 = NextGluedToken(bs, t2.nextPos, end)
+		if !t3.found {
+			let pair = try BuildHyphenPair(raw, bs, t0, t2)
+			PushPair(comps, pair)
+			return .Ok(AndSet{ anyAll: comps.Len() == 0; comps: comps })
+		}
+	}
+	PushPair(comps, try BuildTokenComps(raw, bs, t0))
+	PushPair(comps, try BuildTokenComps(raw, bs, t1))
+	var cur = t2
+	for cur.found {
+		PushPair(comps, try BuildTokenComps(raw, bs, cur))
+		cur = NextGluedToken(bs, cur.nextPos, end)
+	}
+	.Ok(AndSet{ anyAll: comps.Len() == 0; comps: comps })
+}
+
+@Inline
+@NoGC
+fun MatchComparator(v: Version, c: Comparator) -> Bool {
+	let cmp = Compare(v, c.target)
+	match c.op {
+		.Eq => cmp == 0
+		.Gt => cmp > 0
+		.Gte => cmp >= 0
+		.Lt => cmp < 0
+		.Lte => cmp <= 0
+	}
+}
+
+@Inline
+@NoGC
+fun AllowsPrerelease(v: Version, c: Comparator) -> Bool {
+	c.target.pre != "" && c.target.major == v.major && c.target.minor == v.minor && c.target.patch == v.patch
+}
+
+@Inline
+@NoGC
+fun ApplyCompPair(var st: EvalState, v: Version, pair: CompPair) {
+	if pair.count >= 1 {
+		st.hasComp = true
+		if st.allMatch && !MatchComparator(v, pair.c0) {
+			st.allMatch = false
+		}
+		if !st.preAllowed && AllowsPrerelease(v, pair.c0) {
+			st.preAllowed = true
+		}
+	}
+	if pair.count >= 2 {
+		if st.allMatch && !MatchComparator(v, pair.c1) {
+			st.allMatch = false
+		}
+		if !st.preAllowed && AllowsPrerelease(v, pair.c1) {
+			st.preAllowed = true
+		}
+	}
+}
+
+@Inline
+fun MatchAndSet(v: Version, set: AndSet) -> Bool {
+	if set.anyAll {
+		return v.pre == ""
+	}
+	for c in set.comps {
+		if !MatchComparator(v, c) {
+			return false
+		}
+	}
+	// SemVer 2.0 / npm rule: a prerelease version matches an AND set only if
+	// at least one comparator in that set shares its [major, minor, patch] tuple
+	// and explicitly specifies a prerelease identifier.
+	if v.pre != "" {
+		var allowed = false
+		for c in set.comps {
+			if AllowsPrerelease(v, c) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return false
+		}
+	}
+	true
+}
+
+// Zero-allocation direct evaluator for a single AND clause; validates all tokens identically to `ParseAndSetRange`.
+fun EvalAndSetRange(v: Version, raw: String, bs: Slice[U8], start: I64, end: I64) -> Bool ! String {
+	let t0 = NextGluedToken(bs, start, end)
+	if !t0.found {
+		return .Ok(v.pre == "")
+	}
+	var st = EvalState{ hasComp: false; allMatch: true; preAllowed: v.pre == "" }
+	let t1 = NextGluedToken(bs, t0.nextPos, end)
+	if !t1.found {
+		ApplyCompPair(var st, v, try BuildTokenComps(raw, bs, t0))
+		return .Ok(if !st.hasComp {
+			v.pre == ""
+		} else {
+			st.allMatch && st.preAllowed
+		})
+	}
+	let t2 = NextGluedToken(bs, t1.nextPos, end)
+	if t2.found && IsHyphenTok(bs, t1) {
+		let t3 = NextGluedToken(bs, t2.nextPos, end)
+		if !t3.found {
+			ApplyCompPair(var st, v, try BuildHyphenPair(raw, bs, t0, t2))
+			return .Ok(if !st.hasComp {
+				v.pre == ""
+			} else {
+				st.allMatch && st.preAllowed
+			})
+		}
+	}
+	ApplyCompPair(var st, v, try BuildTokenComps(raw, bs, t0))
+	ApplyCompPair(var st, v, try BuildTokenComps(raw, bs, t1))
+	var cur = t2
+	for cur.found {
+		ApplyCompPair(var st, v, try BuildTokenComps(raw, bs, cur))
+		cur = NextGluedToken(bs, cur.nextPos, end)
+	}
+	if !st.hasComp {
+		return .Ok(v.pre == "")
+	}
+	.Ok(st.allMatch && st.preAllowed)
+}
+
+/// Parses a compound SemVer range string into a reusable `Range`.
+pub fun ParseRange(spec: String) -> Range ! String {
+	let bs = spec.Bytes()
+	let n = bs.Len()
+	let sets = List[AndSet].WithCapacity(2)
+	var groupStart: I64 = 0
+	for true {
+		var groupEnd = n
+		var j = groupStart
+		for j + 1 < n {
+			if bs[j] == b'|' && bs[j + 1] == b'|' {
+				groupEnd = j
+				break
+			}
+			j += 1
+		}
+		let s = try ParseAndSetRange(spec, bs, groupStart, groupEnd)
+		sets.Push(s)
+		if groupEnd == n {
+			break
+		}
+		groupStart = groupEnd + 2
+	}
+	.Ok(Range{ sets: sets })
+}
+
+/// Checks whether `v` satisfies a compound constraint string.
+/// Supports `||`, space/comma-separated AND clauses, hyphen ranges (`1.2.3 - 2.3.4`),
+/// wildcards (`1.2.x`, `1.*`, `*`), `^`, `~`, `>=`, `<=`, `>`, `<`, `=`, and SemVer 2.0 prerelease rules.
+pub fun Satisfies(v: Version, constraint: String) -> Bool {
+	let bs = constraint.Bytes()
+	let n = bs.Len()
+	var anyMatched = false
+	var groupStart: I64 = 0
+	for true {
+		var groupEnd = n
+		var j = groupStart
+		for j + 1 < n {
+			if bs[j] == b'|' && bs[j + 1] == b'|' {
+				groupEnd = j
+				break
+			}
+			j += 1
+		}
+		match EvalAndSetRange(v, constraint, bs, groupStart, groupEnd) {
+			.Ok(matched) => {
+				if matched {
+					anyMatched = true
+				}
+			}
+			.Err(_) => return false
+		}
+		if groupEnd == n {
+			break
+		}
+		groupStart = groupEnd + 2
+	}
+	anyMatched
+}
+
+def Range {
+	/// Returns `true` if `v` satisfies at least one OR clause in this range.
+	pub fun Matches(self, v: Version) -> Bool {
+		for s in self.sets {
+			if MatchAndSet(v, s) {
+				return true
+			}
+		}
+		false
+	}
+}
